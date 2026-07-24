@@ -1,0 +1,57 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-recruitment_assistant}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-recruitment_assistant}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    environment:
+      PROJECT_NAME: "AI Recruitment Assistant"
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-recruitment_assistant}
+      BACKEND_CORS_ORIGINS: '["http://localhost:${FRONTEND_PORT:-3000}"]'
+      # Read from APP_-prefixed vars, not the bare provider names: many machines already
+      # have ANTHROPIC_API_KEY / OPENAI_API_KEY set globally for other tools (e.g. the
+      # Anthropic/OpenAI SDKs' own conventions), and docker compose's ${VAR} substitution
+      # prefers a real shell/OS environment variable over .env, silently ignoring whatever
+      # is configured here otherwise.
+      ANTHROPIC_API_KEY: ${APP_ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${APP_ANTHROPIC_MODEL:-claude-sonnet-5}
+      OPENAI_API_KEY: ${APP_OPENAI_API_KEY:-}
+      OPENAI_EMBEDDING_MODEL: ${APP_OPENAI_EMBEDDING_MODEL:-text-embedding-3-small}
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    volumes:
+      - ./backend:/app
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:${BACKEND_PORT:-8000}/api/v1
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
