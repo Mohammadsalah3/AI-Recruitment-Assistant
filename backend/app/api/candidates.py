@@ -3,13 +3,14 @@ import logging
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_hr_user
 from app.database.session import get_db
 from app.schemas.candidate import CandidateUploadResponse, CandidateUploadResult
 from app.services import candidate_service
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(get_current_hr_user)])
 
 
 @router.post("/candidates/upload", response_model=CandidateUploadResponse)

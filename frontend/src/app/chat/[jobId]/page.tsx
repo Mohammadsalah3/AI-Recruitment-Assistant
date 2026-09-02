@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import ChatBox from "@/components/ChatBox";
+import RequireRole from "@/components/RequireRole";
 import { ApiError, getJobResults, sendChatMessage } from "@/services/api";
 import type { ChatMessage } from "@/types/chat";
 import type { CandidateResult } from "@/types/results";
@@ -19,7 +20,7 @@ const SUGGESTIONS_COMPARE = [
   "What skills are missing across candidates?",
 ];
 
-export default function ChatPage() {
+function ChatPage() {
   const params = useParams<{ jobId: string }>();
   const searchParams = useSearchParams();
   const jobId = Number(params.jobId);
@@ -74,5 +75,13 @@ export default function ChatPage() {
         suggestions={candidateId ? SUGGESTIONS_SINGLE : SUGGESTIONS_COMPARE}
       />
     </div>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequireRole role="hr">
+      <ChatPage />
+    </RequireRole>
   );
 }

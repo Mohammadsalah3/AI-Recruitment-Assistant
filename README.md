@@ -147,8 +147,22 @@ Requires `backend` + `db` already running via `docker compose up -d backend db`.
 
 All routes are prefixed with `/api/v1`. Full interactive schema at `/docs`.
 
-### `GET /health`
-Health check. → `200 { "status": "ok" }`
+### Authentication
+
+Every route below except `GET /health` and the `/auth/*` routes themselves requires a
+`Authorization: Bearer <token>` header, and is restricted to the **HR** role (candidate-facing
+functionality doesn't exist yet). Missing/invalid tokens get `401`; a valid token with the wrong role gets `403`.
+
+- `POST /auth/register` — `{ "email", "password", "full_name" }` → always creates a **candidate** account.
+  There's no `role` field; self-registration can't grant HR access.
+- `POST /auth/login` — `{ "email", "password" }` → `{ "access_token", "token_type", "user" }`.
+- `GET /auth/me` — returns the authenticated user (any role).
+
+**Creating an HR account:** HR accounts aren't self-serve. Provision one from the backend container:
+```bash
+docker compose exec backend python -m app.scripts.create_hr_user --email hr@company.com --full-name "Jane Recruiter"
+```
+(omit `--password` to be prompted for one, or pass `--password ...` directly).
 
 ### `POST /jobs`
 Store a job description and extract structured requirements via Claude.

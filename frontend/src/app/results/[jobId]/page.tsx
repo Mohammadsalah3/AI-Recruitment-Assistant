@@ -6,10 +6,11 @@ import CandidateCard from "@/components/CandidateCard";
 import CandidateDetailsModal from "@/components/CandidateDetailsModal";
 import LoadingSpinner from "@/components/LoadingSpinner";
 import EmptyState from "@/components/EmptyState";
+import RequireRole from "@/components/RequireRole";
 import { ApiError, getJobResults } from "@/services/api";
 import type { CandidateResult, JobResultsResponse } from "@/types/results";
 
-export default function ResultsPage() {
+function ResultsPage() {
   const params = useParams<{ jobId: string }>();
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -105,5 +106,13 @@ export default function ResultsPage() {
         }}
       />
     </div>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequireRole role="hr">
+      <ResultsPage />
+    </RequireRole>
   );
 }

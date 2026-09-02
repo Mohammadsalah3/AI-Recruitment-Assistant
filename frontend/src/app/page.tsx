@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import RequireRole from "@/components/RequireRole";
 import UploadForm from "@/components/UploadForm";
 import TopKSelector from "@/components/TopKSelector";
 import LoadingSpinner from "@/components/LoadingSpinner";
@@ -22,7 +23,7 @@ interface FormErrors {
   files?: string;
 }
 
-export default function HomePage() {
+function HomePage() {
   const router = useRouter();
 
   const [jobTitle, setJobTitle] = useState("");
@@ -143,5 +144,13 @@ export default function HomePage() {
         )}
       </div>
     </div>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequireRole role="hr">
+      <HomePage />
+    </RequireRole>
   );
 }

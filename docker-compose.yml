@@ -34,6 +34,7 @@ services:
       ANTHROPIC_MODEL: ${APP_ANTHROPIC_MODEL:-claude-sonnet-5}
       OPENAI_API_KEY: ${APP_OPENAI_API_KEY:-}
       OPENAI_EMBEDDING_MODEL: ${APP_OPENAI_EMBEDDING_MODEL:-text-embedding-3-small}
+      SECRET_KEY: ${APP_SECRET_KEY:-dev-secret-key-change-in-production}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     volumes:

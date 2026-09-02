@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import settings
 from app.database.session import Base
-from app.models import Candidate, Job, Match  # noqa: F401
+from app.models import Application, Candidate, Job, Match, User  # noqa: F401
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)

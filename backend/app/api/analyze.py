@@ -1,12 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_hr_user
 from app.database.session import get_db
 from app.schemas.analysis import AnalyzeRequest, AnalyzeResponse
 from app.services import analysis_service
 from app.services.matching_service import JobNotAnalyzedError, JobNotFoundError
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(get_current_hr_user)])
 
 
 @router.post("/analyze", response_model=AnalyzeResponse)

@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from pydantic import BaseModel, Field
 
 
@@ -23,3 +25,19 @@ class CandidateUploadResult(BaseModel):
 
 class CandidateUploadResponse(BaseModel):
     results: list[CandidateUploadResult]
+
+
+class CandidateProfileResponse(BaseModel):
+    id: int
+    name: str
+    extracted_data: CandidateExtracted | None = None
+    resume_filename: str | None = None
+    has_resume: bool = False
+    created_at: datetime
+    updated_at: datetime | None = None
+
+    model_config = {"from_attributes": True}
+
+
+class CandidateProfileUpdateRequest(BaseModel):
+    name: str = Field(..., min_length=1)

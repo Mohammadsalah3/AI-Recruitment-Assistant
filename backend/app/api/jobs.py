@@ -1,21 +1,35 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_hr_user, get_current_user
 from app.database.session import get_db
+from app.models.user import User
 from app.schemas.candidate_analysis import JobAnalysisResponse
-from app.schemas.job import JobCreateRequest, JobCreateResponse
+from app.schemas.job import (
+    GeneratedJobPosting,
+    JobCreateRequest,
+    JobCreateResponse,
+    JobGenerateRequest,
+    JobResponse,
+    JobUpdateRequest,
+)
 from app.schemas.match import CandidateMatchResult, JobMatchResponse, MatchAnalysis
 from app.services import candidate_analysis_service, job_service, matching_service
-from app.services.job_service import JobExtractionError
+from app.services.job_service import JobDeletionError, JobExtractionError
+from app.services.llm_service import LLMExtractionError, llm_service
 from app.services.matching_service import JobNotAnalyzedError, JobNotFoundError
 
 router = APIRouter()
 
 
 @router.post("/jobs", response_model=JobCreateResponse, status_code=status.HTTP_201_CREATED)
-async def create_job(payload: JobCreateRequest, db: AsyncSession = Depends(get_db)) -> JobCreateResponse:
+async def create_job(
+    payload: JobCreateRequest,
+    current_user: User = Depends(get_current_hr_user),
+    db: AsyncSession = Depends(get_db),
+) -> JobCreateResponse:
     try:
-        job = await job_service.create_job(db, payload)
+        job = await job_service.create_job(db, payload, hr_id=current_user.id)
     except JobExtractionError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -25,10 +39,111 @@ async def create_job(payload: JobCreateRequest, db: AsyncSession = Depends(get_d
     return JobCreateResponse(job_id=job.id, job_title=job.title, message="Job description analyzed successfully.")
 
 
+@router.post("/jobs/generate", response_model=GeneratedJobPosting)
+async def generate_job(
+    payload: JobGenerateRequest,
+    _: User = Depends(get_current_hr_user),
+) -> GeneratedJobPosting:
+    try:
+        return await llm_service.generate_job_posting(payload.prompt)
+    except LLMExtractionError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+@router.get("/jobs", response_model=list[JobResponse])
+async def list_jobs(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[JobResponse]:
+    jobs = await job_service.list_jobs_for_viewer(db, current_user)
+    return [JobResponse.model_validate(job) for job in jobs]
+
+
+@router.get("/jobs/{job_id}", response_model=JobResponse)
+async def get_job(
+    job_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> JobResponse:
+    try:
+        job = await job_service.get_job_for_viewer(db, job_id, current_user)
+    except job_service.JobNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return JobResponse.model_validate(job)
+
+
+@router.patch("/jobs/{job_id}", response_model=JobResponse)
+async def update_job(
+    job_id: int,
+    payload: JobUpdateRequest,
+    current_user: User = Depends(get_current_hr_user),
+    db: AsyncSession = Depends(get_db),
+) -> JobResponse:
+    try:
+        job = await job_service.update_job(db, job_id, current_user.id, payload)
+    except job_service.JobNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return JobResponse.model_validate(job)
+
+
+@router.delete("/jobs/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_job(
+    job_id: int,
+    current_user: User = Depends(get_current_hr_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    try:
+        await job_service.delete_job(db, job_id, current_user.id)
+    except job_service.JobNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except JobDeletionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.post("/jobs/{job_id}/publish", response_model=JobResponse)
+async def publish_job(
+    job_id: int,
+    current_user: User = Depends(get_current_hr_user),
+    db: AsyncSession = Depends(get_db),
+) -> JobResponse:
+    try:
+        job = await job_service.publish_job(db, job_id, current_user.id)
+    except job_service.JobNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return JobResponse.model_validate(job)
+
+
+@router.post("/jobs/{job_id}/unpublish", response_model=JobResponse)
+async def unpublish_job(
+    job_id: int,
+    current_user: User = Depends(get_current_hr_user),
+    db: AsyncSession = Depends(get_db),
+) -> JobResponse:
+    try:
+        job = await job_service.unpublish_job(db, job_id, current_user.id)
+    except job_service.JobNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return JobResponse.model_validate(job)
+
+
+@router.post("/jobs/{job_id}/close", response_model=JobResponse)
+async def close_job(
+    job_id: int,
+    current_user: User = Depends(get_current_hr_user),
+    db: AsyncSession = Depends(get_db),
+) -> JobResponse:
+    try:
+        job = await job_service.close_job(db, job_id, current_user.id)
+    except job_service.JobNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return JobResponse.model_validate(job)
+
+
 @router.post("/jobs/{job_id}/match", response_model=JobMatchResponse)
 async def match_job_candidates(
     job_id: int,
     limit: int | None = Query(default=None, ge=1),
+    _: User = Depends(get_current_hr_user),
     db: AsyncSession = Depends(get_db),
 ) -> JobMatchResponse:
     try:
@@ -60,6 +175,7 @@ async def match_job_candidates(
 async def analyze_job_candidates(
     job_id: int,
     limit: int | None = Query(default=None, ge=1),
+    _: User = Depends(get_current_hr_user),
     db: AsyncSession = Depends(get_db),
 ) -> JobAnalysisResponse:
     try:

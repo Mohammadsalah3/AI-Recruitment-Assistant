@@ -1,12 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_hr_user
 from app.database.session import get_db
 from app.schemas.results import JobResultsResponse
 from app.services import results_service
 from app.services.matching_service import JobNotFoundError
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(get_current_hr_user)])
 
 
 @router.get("/results/{job_id}", response_model=JobResultsResponse)

@@ -1,34 +1,53 @@
 import logging
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.candidate import Candidate
-from app.schemas.candidate import CandidateUploadResult
+from app.models.user import User
+from app.schemas.candidate import CandidateExtracted, CandidateUploadResult
 from app.services.llm_service import LLMExtractionError, llm_service
 from app.services.resume_parser import ResumeParsingError, extract_text
 
 logger = logging.getLogger(__name__)
 
 _ALLOWED_CONTENT_TYPES = {"application/pdf"}
+MAX_RESUME_SIZE_BYTES = 5 * 1024 * 1024
+
+
+class InvalidResumeFileError(Exception):
+    """Raised when an uploaded file is not an acceptable PDF resume."""
+
+
+def _validate_resume_file(filename: str, content_type: str | None, file_bytes: bytes) -> None:
+    if not file_bytes:
+        raise InvalidResumeFileError("Uploaded file is empty.")
+    if len(file_bytes) > MAX_RESUME_SIZE_BYTES:
+        raise InvalidResumeFileError("Uploaded file exceeds the 5MB size limit.")
+    if not filename.lower().endswith(".pdf") and content_type not in _ALLOWED_CONTENT_TYPES:
+        raise InvalidResumeFileError("Only PDF files are supported.")
+
+
+async def _parse_and_extract(file_bytes: bytes) -> tuple[str, CandidateExtracted]:
+    """Shared PDF-parse + LLM-extraction step used by both HR bulk upload and candidate self-service."""
+    resume_text = extract_text(file_bytes)
+    extracted = await llm_service.extract_candidate_data(resume_text)
+    return resume_text, extracted
 
 
 async def process_resume_upload(db: AsyncSession, filename: str, content_type: str | None, file_bytes: bytes) -> CandidateUploadResult:
     filename = filename or "unknown.pdf"
 
-    if not file_bytes:
-        return CandidateUploadResult(filename=filename, status="error", message="Uploaded file is empty.")
-
-    if not filename.lower().endswith(".pdf") and content_type not in _ALLOWED_CONTENT_TYPES:
-        return CandidateUploadResult(filename=filename, status="error", message="Only PDF files are supported.")
-
     try:
-        resume_text = extract_text(file_bytes)
-    except ResumeParsingError as exc:
-        logger.warning("Failed to parse resume %s: %s", filename, exc)
+        _validate_resume_file(filename, content_type, file_bytes)
+    except InvalidResumeFileError as exc:
         return CandidateUploadResult(filename=filename, status="error", message=str(exc))
 
     try:
-        extracted = await llm_service.extract_candidate_data(resume_text)
+        resume_text, extracted = await _parse_and_extract(file_bytes)
+    except ResumeParsingError as exc:
+        logger.warning("Failed to parse resume %s: %s", filename, exc)
+        return CandidateUploadResult(filename=filename, status="error", message=str(exc))
     except LLMExtractionError as exc:
         logger.error("Failed to extract candidate data from %s: %s", filename, exc)
         return CandidateUploadResult(filename=filename, status="error", message=str(exc))
@@ -47,3 +66,50 @@ async def process_resume_upload(db: AsyncSession, filename: str, content_type: s
         candidate_id=candidate.id,
         name=candidate.name,
     )
+
+
+async def get_profile_by_user(db: AsyncSession, user_id: int) -> Candidate | None:
+    result = await db.execute(select(Candidate).where(Candidate.user_id == user_id))
+    return result.scalar_one_or_none()
+
+
+async def update_profile_name(db: AsyncSession, user: User, name: str) -> Candidate:
+    candidate = await get_profile_by_user(db, user.id)
+    if candidate is None:
+        candidate = Candidate(user_id=user.id, name=name, resume_text="")
+        db.add(candidate)
+    else:
+        candidate.name = name
+    await db.commit()
+    await db.refresh(candidate)
+    return candidate
+
+
+async def upsert_my_resume(
+    db: AsyncSession, user: User, filename: str, content_type: str | None, file_bytes: bytes
+) -> Candidate:
+    """Parse an uploaded PDF and create/update the calling candidate's profile with it.
+
+    Raises InvalidResumeFileError, ResumeParsingError, or LLMExtractionError on failure.
+    """
+    filename = filename or "resume.pdf"
+    _validate_resume_file(filename, content_type, file_bytes)
+    resume_text, extracted = await _parse_and_extract(file_bytes)
+
+    candidate = await get_profile_by_user(db, user.id)
+    name = extracted.name.strip() or user.full_name
+    if candidate is None:
+        candidate = Candidate(user_id=user.id, name=name)
+        db.add(candidate)
+    else:
+        candidate.name = name
+
+    candidate.resume_text = resume_text
+    candidate.extracted_data = extracted.model_dump()
+    candidate.resume_file = file_bytes
+    candidate.resume_filename = filename
+    candidate.resume_content_type = content_type or "application/pdf"
+
+    await db.commit()
+    await db.refresh(candidate)
+    return candidate

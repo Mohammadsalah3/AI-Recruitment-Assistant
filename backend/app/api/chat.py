@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_hr_user
 from app.database.session import get_db
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services import chat_service
@@ -8,7 +9,7 @@ from app.services.chat_service import CandidateNotMatchedError
 from app.services.llm_service import ChatError
 from app.services.matching_service import JobNotFoundError
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(get_current_hr_user)])
 
 
 @router.post("/chat", response_model=ChatResponse)

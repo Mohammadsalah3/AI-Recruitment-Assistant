@@ -9,7 +9,8 @@ from pydantic import BaseModel, ValidationError
 from app.core.config import settings
 from app.schemas.candidate import CandidateExtracted
 from app.schemas.candidate_analysis import CandidateAnalysis
-from app.schemas.job import ExtractedRequirements
+from app.schemas.job import ExtractedRequirements, GeneratedJobPosting
+from app.schemas.screening import InterviewQuestions, ScreeningAnalysis
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,40 @@ _CANDIDATE_EXTRACTION_TOOL = {
 }
 
 
+_JOB_GENERATION_TOOL_NAME = "generate_job_posting"
+_JOB_GENERATION_TOOL = {
+    "name": _JOB_GENERATION_TOOL_NAME,
+    "description": "Generate a structured draft job posting from a short hiring request.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string"},
+            "description": {"type": "string", "description": "A 2-4 paragraph job description."},
+            "responsibilities": {"type": "array", "items": {"type": "string"}},
+            "required_skills": {"type": "array", "items": {"type": "string"}},
+            "preferred_skills": {"type": "array", "items": {"type": "string"}},
+            "required_experience": {"type": "string"},
+            "education_requirement": {"type": "string"},
+            "screening_questions": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "3-5 initial screening questions a recruiter could ask candidates.",
+            },
+        },
+        "required": [
+            "title",
+            "description",
+            "responsibilities",
+            "required_skills",
+            "preferred_skills",
+            "required_experience",
+            "education_requirement",
+            "screening_questions",
+        ],
+    },
+}
+
+
 _CANDIDATE_ANALYSIS_TOOL_NAME = "generate_candidate_analysis"
 _CANDIDATE_ANALYSIS_TOOL = {
     "name": _CANDIDATE_ANALYSIS_TOOL_NAME,
@@ -113,6 +148,80 @@ _CANDIDATE_ANALYSIS_TOOL = {
             "recommendation",
             "summary",
         ],
+    },
+}
+
+
+_SCREENING_ANALYSIS_TOOL_NAME = "generate_screening_analysis"
+_SCREENING_ANALYSIS_TOOL = {
+    "name": _SCREENING_ANALYSIS_TOOL_NAME,
+    "description": (
+        "Generate a structured hiring analysis for a candidate being screened for a job, grounded "
+        "strictly in the job requirements, candidate profile, and the already-computed skill/experience "
+        "match data provided. Do not invent skills, roles, or experience not present in the candidate "
+        "profile."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "summary": {"type": "string", "description": "A short 1-3 sentence summary of the candidate's fit."},
+            "recommendation": {
+                "type": "string",
+                "enum": [
+                    "Strongly Recommended",
+                    "Recommended",
+                    "Consider with Reservations",
+                    "Not Recommended",
+                ],
+            },
+            "strengths": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Key strengths, grounded in the candidate's matched skills and profile.",
+            },
+            "missing_skills": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Should reflect the provided missing_required_skills, not invented gaps.",
+            },
+            "relevant_experience": {
+                "type": "string",
+                "description": "A short description of the candidate's experience relevant to this role.",
+            },
+            "concerns": {"type": "array", "items": {"type": "string"}},
+            "match_reasons": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Concrete reasons this candidate matches the job, referencing their actual profile.",
+            },
+        },
+        "required": [
+            "summary",
+            "recommendation",
+            "strengths",
+            "missing_skills",
+            "relevant_experience",
+            "concerns",
+            "match_reasons",
+        ],
+    },
+}
+
+
+_INTERVIEW_QUESTIONS_TOOL_NAME = "generate_interview_questions"
+_INTERVIEW_QUESTIONS_TOOL = {
+    "name": _INTERVIEW_QUESTIONS_TOOL_NAME,
+    "description": (
+        "Generate 5-8 personalized interview questions for a candidate, based on their specific CV "
+        "content, their strengths, and their missing skills/concerns relative to the job. Questions "
+        "must reference concrete details from the candidate's profile, not generic prompts."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "questions": {"type": "array", "items": {"type": "string"}, "minItems": 5, "maxItems": 8},
+        },
+        "required": ["questions"],
     },
 }
 
@@ -161,6 +270,25 @@ class LLMService:
             error_context="resume",
         )
 
+    async def generate_job_posting(self, prompt: str) -> GeneratedJobPosting:
+        return await self._extract(
+            schema=GeneratedJobPosting,
+            tool=_JOB_GENERATION_TOOL,
+            tool_name=_JOB_GENERATION_TOOL_NAME,
+            prompt=(
+                "You are a recruiting assistant helping an HR user draft a new job posting. "
+                "Given a short hiring request, generate a complete structured job posting draft: "
+                "a clear job title, a professional job description (2-4 paragraphs), a list of key "
+                "responsibilities, required skills, preferred/nice-to-have skills, a required "
+                "experience level, education requirements, and 3-5 initial screening questions a "
+                "recruiter could ask candidates. This is a DRAFT the HR user will review and edit "
+                "before publishing, so be thorough but reasonable.\n\n"
+                f"Hiring request:\n{prompt}"
+            ),
+            error_context="job posting generation",
+            max_tokens=2048,
+        )
+
     async def analyze_candidate(
         self,
         job_requirements: dict,
@@ -184,6 +312,61 @@ class LLMService:
             tool_name=_CANDIDATE_ANALYSIS_TOOL_NAME,
             prompt=prompt,
             error_context="candidate analysis",
+        )
+
+    async def generate_screening_analysis(
+        self,
+        job_requirements: dict,
+        candidate_profile: dict,
+        skill_analysis: dict,
+        experience_analysis: dict,
+        overall_score: float,
+    ) -> ScreeningAnalysis:
+        prompt = (
+            "You are a recruiting assistant writing a hiring analysis for a candidate who applied to a "
+            "job and was screened by a deterministic ranking pipeline. The skill_analysis and "
+            "experience_analysis below were computed by that pipeline (not by you) and are the source "
+            "of truth for what skills/experience the candidate does and doesn't have. Base strengths and "
+            "missing_skills on them. Do not attribute skills, projects, or experience to the candidate "
+            "that are not present in their profile below.\n\n"
+            f"Job requirements:\n{json.dumps(job_requirements, indent=2)}\n\n"
+            f"Candidate profile:\n{json.dumps(candidate_profile, indent=2)}\n\n"
+            f"Computed skill analysis:\n{json.dumps(skill_analysis, indent=2)}\n\n"
+            f"Computed experience analysis:\n{json.dumps(experience_analysis, indent=2)}\n\n"
+            f"Computed overall match score (0-100): {overall_score}"
+        )
+        return await self._extract(
+            schema=ScreeningAnalysis,
+            tool=_SCREENING_ANALYSIS_TOOL,
+            tool_name=_SCREENING_ANALYSIS_TOOL_NAME,
+            prompt=prompt,
+            error_context="screening analysis",
+            max_tokens=1536,
+        )
+
+    async def generate_interview_questions(
+        self,
+        job_requirements: dict,
+        candidate_profile: dict,
+        analysis: ScreeningAnalysis,
+    ) -> InterviewQuestions:
+        prompt = (
+            "You are a recruiting assistant preparing interview questions for a candidate. Write "
+            "specific, personalized questions that reference concrete details from the candidate's CV "
+            "(their actual projects, roles, or experience), not generic questions like 'tell me about "
+            "your experience with X'. Include at least one question targeting each missing skill or "
+            "concern listed below where reasonable.\n\n"
+            f"Job requirements:\n{json.dumps(job_requirements, indent=2)}\n\n"
+            f"Candidate profile:\n{json.dumps(candidate_profile, indent=2)}\n\n"
+            f"Hiring analysis:\n{json.dumps(analysis.model_dump(), indent=2)}"
+        )
+        return await self._extract(
+            schema=InterviewQuestions,
+            tool=_INTERVIEW_QUESTIONS_TOOL,
+            tool_name=_INTERVIEW_QUESTIONS_TOOL_NAME,
+            prompt=prompt,
+            error_context="interview questions",
+            max_tokens=1536,
         )
 
     async def answer_chat_question(self, context: str, question: str) -> str:
@@ -233,33 +416,56 @@ class LLMService:
         tool_name: str,
         prompt: str,
         error_context: str,
+        max_tokens: int = 1024,
+        max_attempts: int = 2,
     ) -> ModelT:
-        try:
-            response = await self._client.messages.create(
-                model=settings.ANTHROPIC_MODEL,
-                max_tokens=1024,
-                tools=[tool],
-                tool_choice={"type": "tool", "name": tool_name},
-                messages=[{"role": "user", "content": prompt}],
-            )
-        except anthropic.APIError as exc:
-            logger.error("Anthropic API error during %s extraction: %s", error_context, exc)
-            raise LLMExtractionError(
-                f"The LLM provider returned an error while analyzing the {error_context}."
-            ) from exc
-        except Exception as exc:
-            logger.exception("Unexpected error calling the LLM for %s extraction", error_context)
-            raise LLMExtractionError(f"Unexpected error while analyzing the {error_context}.") from exc
+        last_error: Exception | None = None
 
-        tool_use_block = next((block for block in response.content if block.type == "tool_use"), None)
-        if tool_use_block is None:
-            raise LLMExtractionError(f"The LLM did not return a structured extraction for the {error_context}.")
+        for attempt in range(1, max_attempts + 1):
+            try:
+                response = await self._client.messages.create(
+                    model=settings.ANTHROPIC_MODEL,
+                    max_tokens=max_tokens,
+                    tools=[tool],
+                    tool_choice={"type": "tool", "name": tool_name},
+                    messages=[{"role": "user", "content": prompt}],
+                )
+            except anthropic.APIError as exc:
+                logger.error("Anthropic API error during %s extraction: %s", error_context, exc)
+                raise LLMExtractionError(
+                    f"The LLM provider returned an error while analyzing the {error_context}."
+                ) from exc
+            except Exception as exc:
+                logger.exception("Unexpected error calling the LLM for %s extraction", error_context)
+                raise LLMExtractionError(f"Unexpected error while analyzing the {error_context}.") from exc
 
-        try:
-            return schema.model_validate(tool_use_block.input)
-        except ValidationError as exc:
-            logger.error("LLM returned an extraction that failed schema validation: %s", exc)
-            raise LLMExtractionError(f"The LLM returned an invalid extraction for the {error_context}.") from exc
+            tool_use_block = next((block for block in response.content if block.type == "tool_use"), None)
+            if tool_use_block is None:
+                last_error = LLMExtractionError(
+                    f"The LLM did not return a structured extraction for the {error_context}."
+                )
+                logger.warning(
+                    "No tool_use block for %s (attempt %s/%s), retrying.", error_context, attempt, max_attempts
+                )
+                continue
+
+            try:
+                return schema.model_validate(tool_use_block.input)
+            except ValidationError as exc:
+                # Smaller/faster models occasionally malform structured (especially array-typed)
+                # tool-call output; a single retry resolves the vast majority of these glitches.
+                logger.warning(
+                    "LLM returned an extraction that failed schema validation for %s (attempt %s/%s): %s",
+                    error_context,
+                    attempt,
+                    max_attempts,
+                    exc,
+                )
+                last_error = LLMExtractionError(f"The LLM returned an invalid extraction for the {error_context}.")
+                continue
+
+        assert last_error is not None
+        raise last_error
 
 
 llm_service = LLMService()
