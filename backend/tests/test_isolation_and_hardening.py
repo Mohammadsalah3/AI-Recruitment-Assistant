@@ -287,3 +287,25 @@ def test_default_secret_key_refused_outside_development() -> None:
 
     assert Settings(_env_file=None, ENVIRONMENT="production", SECRET_KEY="x" * 48).ENVIRONMENT == "production"
     assert Settings(_env_file=None, ENVIRONMENT="development", SECRET_KEY=DEFAULT_SECRET_KEY)
+
+
+async def test_cv_bytes_and_embeddings_are_not_loaded_with_candidates(db_session: AsyncSession) -> None:
+    from sqlalchemy import select
+    from sqlalchemy.exc import InvalidRequestError
+
+    from app.models.candidate import Candidate
+
+    db_session.add(
+        Candidate(name="Heavy CV", resume_text="text", resume_file=PDF_BYTES * 1000, profile_embedding=[0.1] * 1536)
+    )
+    await db_session.commit()
+    db_session.expunge_all()
+
+    candidate = await db_session.scalar(select(Candidate).where(Candidate.name == "Heavy CV"))
+    assert candidate.has_resume_file is True  # computed in SQL, without fetching the bytes
+    with pytest.raises(InvalidRequestError):
+        _ = candidate.resume_file
+    with pytest.raises(InvalidRequestError):
+        _ = candidate.profile_embedding
+
+    assert await candidate_service.load_resume_file(db_session, candidate.id) == PDF_BYTES * 1000

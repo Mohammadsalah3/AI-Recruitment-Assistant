@@ -125,10 +125,11 @@ async def download_application_resume(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
     candidate = application.candidate
-    if not candidate.resume_file:
+    resume_file = await candidate_service.load_resume_file(db, candidate.id)
+    if not resume_file:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No resume on file for this application.")
 
-    return pdf_file_response(candidate.resume_file, candidate.resume_filename)
+    return pdf_file_response(resume_file, candidate.resume_filename)
 
 
 @router.post(

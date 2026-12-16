@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import joinedload, selectinload, undefer
 
 from app.core.config import settings
 from app.models.application import Application
@@ -260,7 +260,9 @@ async def _execute_run(db: AsyncSession, run_id: int) -> None:
     if run is None or run.status != ScreeningRunStatus.RUNNING:
         logger.warning("Screening run %s is not claimable (missing or not running); skipping", run_id)
         return
-    job = await db.get(Job, run.job_id)
+    # Embeddings are deferred on the models; load them here, where scoring needs them.
+    # populate_existing makes the undefer apply even if the objects are already in the session.
+    job = await db.get(Job, run.job_id, options=[undefer(Job.requirements_embedding)], populate_existing=True)
     if job is None:
         raise _RunFailed("The job for this screening run no longer exists.")
 
@@ -268,7 +270,10 @@ async def _execute_run(db: AsyncSession, run_id: int) -> None:
     applications = list(
         (
             await db.scalars(
-                select(Application).options(joinedload(Application.candidate)).where(Application.job_id == job.id)
+                select(Application)
+                .options(joinedload(Application.candidate).undefer(Candidate.profile_embedding))
+                .where(Application.job_id == job.id)
+                .execution_options(populate_existing=True)
             )
         ).all()
     )

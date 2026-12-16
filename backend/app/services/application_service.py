@@ -28,7 +28,7 @@ class ApplicationNotFoundError(Exception):
 async def apply_to_job(db: AsyncSession, candidate_user_id: int, job_id: int) -> Application:
     candidate_result = await db.execute(select(Candidate).where(Candidate.user_id == candidate_user_id))
     candidate = candidate_result.scalar_one_or_none()
-    if candidate is None or not candidate.resume_file:
+    if candidate is None or not candidate.has_resume_file:
         raise ProfileIncompleteError("Upload your resume before applying to jobs.")
 
     job = await db.get(Job, job_id)

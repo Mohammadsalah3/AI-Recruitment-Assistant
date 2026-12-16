@@ -96,6 +96,11 @@ async def import_resume_as_application(
     )
 
 
+async def load_resume_file(db: AsyncSession, candidate_id: int) -> bytes | None:
+    """Fetch the stored PDF bytes (deferred on the model, so only loaded where they are served)."""
+    return await db.scalar(select(Candidate.resume_file).where(Candidate.id == candidate_id))
+
+
 async def get_profile_by_user(db: AsyncSession, user_id: int) -> Candidate | None:
     result = await db.execute(select(Candidate).where(Candidate.user_id == user_id))
     return result.scalar_one_or_none()
