@@ -6,15 +6,15 @@ import RequireRole from "@/components/RequireRole";
 import UploadForm from "@/components/UploadForm";
 import TopKSelector from "@/components/TopKSelector";
 import LoadingSpinner from "@/components/LoadingSpinner";
-import { analyzeJob, ApiError, createJob, uploadCandidates } from "@/services/api";
+import { ApiError, createJob, importApplications, runScreening } from "@/services/api";
 
-type SubmitStep = "idle" | "creating-job" | "uploading-candidates" | "analyzing";
+type SubmitStep = "idle" | "creating-job" | "importing-cvs" | "queueing";
 
 const STEP_LABELS: Record<SubmitStep, string | undefined> = {
   idle: undefined,
   "creating-job": "Saving job description...",
-  "uploading-candidates": "Uploading and processing CVs...",
-  analyzing: "Ranking candidates with AI...",
+  "importing-cvs": "Uploading and reading CVs...",
+  queueing: "Starting AI screening...",
 };
 
 interface FormErrors {
@@ -50,17 +50,25 @@ function HomePage() {
       setStep("creating-job");
       const job = await createJob({ title: jobTitle, description: jobDescription });
 
-      setStep("uploading-candidates");
-      const uploadResult = await uploadCandidates(files);
-      const successCount = uploadResult.results.filter((result) => result.status === "success").length;
+      setStep("importing-cvs");
+      const importResult = await importApplications(job.job_id, files);
+      const successCount = importResult.results.filter((result) => result.status === "success").length;
       if (successCount === 0) {
-        throw new Error("None of the uploaded CV files could be processed. Please check the files and try again.");
+        const reasons = importResult.results.map((r) => `${r.filename}: ${r.message}`).join(" ");
+        throw new Error(`None of the CVs could be processed. ${reasons}`);
       }
 
-      setStep("analyzing");
-      await analyzeJob({ job_id: job.job_id, top_k: topK });
-
-      router.push(`/results/${job.job_id}?top_k=${topK}`);
+      // Screening runs in the background; the applications page shows progress and results. The job
+      // and CVs are saved at this point, so even if queueing fails we go there (where it can be
+      // re-run) rather than let a retry here create a duplicate job.
+      setStep("queueing");
+      let query = "";
+      try {
+        await runScreening(job.job_id, { top_k: Math.min(topK, successCount) });
+      } catch {
+        query = "?screening=not-started";
+      }
+      router.push(`/jobs/${job.job_id}/applications${query}`);
     } catch (err) {
       setSubmitError(
         err instanceof ApiError || err instanceof Error ? err.message : "Something went wrong. Please try again."

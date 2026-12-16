@@ -9,7 +9,6 @@ from pydantic import BaseModel, ValidationError
 
 from app.core.config import settings
 from app.schemas.candidate import CandidateExtracted
-from app.schemas.candidate_analysis import CandidateAnalysis
 from app.schemas.job import ExtractedRequirements, GeneratedJobPosting
 from app.schemas.screening import InterviewQuestions, ScreeningAnalysis
 
@@ -115,45 +114,6 @@ _JOB_GENERATION_TOOL = {
             "required_experience",
             "education_requirement",
             "screening_questions",
-        ],
-    },
-}
-
-
-_CANDIDATE_ANALYSIS_TOOL_NAME = "generate_candidate_analysis"
-_CANDIDATE_ANALYSIS_TOOL = {
-    "name": _CANDIDATE_ANALYSIS_TOOL_NAME,
-    "description": "Generate a structured hiring analysis for a candidate against a job's requirements.",
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "ats_score": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 100,
-                "description": "Applicant Tracking System style compatibility/fit score, 0-100.",
-            },
-            "strengths": {"type": "array", "items": {"type": "string"}},
-            "missing_skills": {"type": "array", "items": {"type": "string"}},
-            "experience_gaps": {"type": "array", "items": {"type": "string"}},
-            "recommendation": {
-                "type": "string",
-                "enum": [
-                    "Strongly Recommended",
-                    "Recommended",
-                    "Consider with Reservations",
-                    "Not Recommended",
-                ],
-            },
-            "summary": {"type": "string", "description": "A short 1-3 sentence summary of the candidate's fit."},
-        },
-        "required": [
-            "ats_score",
-            "strengths",
-            "missing_skills",
-            "experience_gaps",
-            "recommendation",
-            "summary",
         ],
     },
 }
@@ -364,32 +324,6 @@ class LLMService:
             ),
             error_context="job posting generation",
             max_tokens=2048,
-        )
-
-    async def analyze_candidate(
-        self,
-        job_requirements: dict,
-        candidate_profile: dict,
-        match_score: float,
-    ) -> CandidateAnalysis:
-        prompt = (
-            "You are a recruiting assistant evaluating a candidate for a job opening. "
-            "Given the job requirements, the candidate's profile, and a computed matching score "
-            "(0-100, derived from semantic similarity, skill overlap, and experience match), "
-            "produce a structured hiring analysis: an ATS-style score, the candidate's key "
-            "strengths relevant to the role, any missing required skills, any experience gaps, "
-            "a hiring recommendation, and a short summary.\n\n"
-            + _wrap_json("job_requirements", job_requirements)
-            + "\n\n"
-            + _wrap_json("candidate_profile", candidate_profile)
-            + f"\n\nComputed matching score: {match_score}"
-        )
-        return await self._extract(
-            schema=CandidateAnalysis,
-            tool=_CANDIDATE_ANALYSIS_TOOL,
-            tool_name=_CANDIDATE_ANALYSIS_TOOL_NAME,
-            prompt=prompt,
-            error_context="candidate analysis",
         )
 
     async def generate_screening_analysis(

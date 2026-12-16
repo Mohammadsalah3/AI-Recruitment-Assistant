@@ -4,9 +4,8 @@ import { useEffect, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import ChatBox from "@/components/ChatBox";
 import RequireRole from "@/components/RequireRole";
-import { ApiError, getJobResults, sendChatMessage } from "@/services/api";
+import { ApiError, getJob, getLatestScreeningRun, sendChatMessage } from "@/services/api";
 import type { ChatMessage } from "@/types/chat";
-import type { CandidateResult } from "@/types/results";
 
 const SUGGESTIONS_SINGLE = [
   "Why is this candidate ranked first?",
@@ -28,21 +27,22 @@ function ChatPage() {
   const candidateId = candidateIdParam ? Number(candidateIdParam) : null;
 
   const [jobTitle, setJobTitle] = useState<string | null>(null);
-  const [candidate, setCandidate] = useState<CandidateResult | null>(null);
+  const [candidateName, setCandidateName] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isLoading, setIsLoading] = useState(false);
 
+  // Header context only; the chat itself works without it.
   useEffect(() => {
-    getJobResults(jobId)
-      .then((response) => {
-        setJobTitle(response.job_title);
-        if (candidateId) {
-          setCandidate(response.candidates.find((c) => c.candidate_id === candidateId) ?? null);
-        }
-      })
-      .catch(() => {
-        // Non-fatal: the chat still works without the header context.
-      });
+    getJob(jobId)
+      .then((job) => setJobTitle(job.title))
+      .catch(() => undefined);
+  }, [jobId]);
+
+  useEffect(() => {
+    if (!candidateId) return;
+    getLatestScreeningRun(jobId)
+      .then((run) => setCandidateName(run.results.find((r) => r.candidate_id === candidateId)?.candidate_name ?? null))
+      .catch(() => undefined);
   }, [jobId, candidateId]);
 
   async function handleSend(question: string) {
@@ -65,7 +65,7 @@ function ChatPage() {
         <h1 className="text-xl font-semibold text-gray-900">Ask AI</h1>
         <p className="text-sm text-gray-500">
           {jobTitle ?? `Job #${jobId}`}
-          {candidateId ? ` — ${candidate?.name ?? `Candidate #${candidateId}`}` : " — All candidates"}
+          {candidateId ? ` — ${candidateName ?? `Candidate #${candidateId}`}` : " — All screened candidates"}
         </p>
       </div>
       <ChatBox

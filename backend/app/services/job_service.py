@@ -102,7 +102,7 @@ async def get_job_for_viewer(db: AsyncSession, job_id: int, user: User) -> Job:
     raise JobNotFoundError(f"Job {job_id} not found.")
 
 
-async def _get_owned_job(db: AsyncSession, job_id: int, hr_id: int) -> Job:
+async def get_owned_job(db: AsyncSession, job_id: int, hr_id: int) -> Job:
     stmt = select(Job).where(Job.id == job_id, Job.hr_id == hr_id)
     result = await db.execute(stmt)
     job = result.scalar_one_or_none()
@@ -112,7 +112,7 @@ async def _get_owned_job(db: AsyncSession, job_id: int, hr_id: int) -> Job:
 
 
 async def update_job(db: AsyncSession, job_id: int, hr_id: int, payload: JobUpdateRequest) -> Job:
-    job = await _get_owned_job(db, job_id, hr_id)
+    job = await get_owned_job(db, job_id, hr_id)
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(job, field, value)
     await db.commit()
@@ -121,7 +121,7 @@ async def update_job(db: AsyncSession, job_id: int, hr_id: int, payload: JobUpda
 
 
 async def publish_job(db: AsyncSession, job_id: int, hr_id: int) -> Job:
-    job = await _get_owned_job(db, job_id, hr_id)
+    job = await get_owned_job(db, job_id, hr_id)
     if not job.extracted_requirements:
         job.extracted_requirements = _build_extracted_requirements(job)
     job.status = JobStatus.PUBLISHED
@@ -131,7 +131,7 @@ async def publish_job(db: AsyncSession, job_id: int, hr_id: int) -> Job:
 
 
 async def unpublish_job(db: AsyncSession, job_id: int, hr_id: int) -> Job:
-    job = await _get_owned_job(db, job_id, hr_id)
+    job = await get_owned_job(db, job_id, hr_id)
     job.status = JobStatus.DRAFT
     await db.commit()
     await db.refresh(job)
@@ -139,7 +139,7 @@ async def unpublish_job(db: AsyncSession, job_id: int, hr_id: int) -> Job:
 
 
 async def close_job(db: AsyncSession, job_id: int, hr_id: int) -> Job:
-    job = await _get_owned_job(db, job_id, hr_id)
+    job = await get_owned_job(db, job_id, hr_id)
     job.status = JobStatus.CLOSED
     await db.commit()
     await db.refresh(job)
@@ -147,7 +147,7 @@ async def close_job(db: AsyncSession, job_id: int, hr_id: int) -> Job:
 
 
 async def delete_job(db: AsyncSession, job_id: int, hr_id: int) -> None:
-    job = await _get_owned_job(db, job_id, hr_id)
+    job = await get_owned_job(db, job_id, hr_id)
     if job.status == JobStatus.PUBLISHED:
         raise JobDeletionError("Unpublish the job before deleting it.")
     await db.delete(job)

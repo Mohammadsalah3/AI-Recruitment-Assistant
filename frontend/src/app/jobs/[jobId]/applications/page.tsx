@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import RequireRole from "@/components/RequireRole";
 import LoadingSpinner from "@/components/LoadingSpinner";
 import EmptyState from "@/components/EmptyState";
@@ -29,7 +29,9 @@ const STATUS_OPTIONS: ApplicationStatus[] = ["applied", "screening", "shortliste
 
 function JobApplicationsPage() {
   const params = useParams<{ jobId: string }>();
+  const searchParams = useSearchParams();
   const jobId = Number(params.jobId);
+  const screeningNotStarted = searchParams.get("screening") === "not-started";
 
   const [job, setJob] = useState<Job | null>(null);
   const [applications, setApplications] = useState<ApplicationForHR[] | null>(null);
@@ -131,6 +133,11 @@ function JobApplicationsPage() {
         </p>
       </div>
 
+      {screeningNotStarted && !screeningRun && (
+        <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800" role="status">
+          Your CVs were imported, but AI screening couldn&apos;t be started. Use &ldquo;Run AI Screening&rdquo; below to start it.
+        </div>
+      )}
       {error && (
         <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>
       )}
@@ -244,14 +251,20 @@ function JobApplicationsPage() {
             <h2 className="text-lg font-semibold text-gray-900">
               Screening Results (Top {screeningRun.results.length} of {screeningRun.applicant_count})
             </h2>
-            <span className="text-xs text-gray-400">
-              Run on {new Date(screeningRun.created_at).toLocaleString()}
-            </span>
+            <div className="flex items-center gap-4">
+              <Link href={`/chat/${jobId}`} className="text-sm font-medium text-indigo-600 hover:underline">
+                Ask AI about these candidates
+              </Link>
+              <span className="text-xs text-gray-400">
+                Run on {new Date(screeningRun.created_at).toLocaleString()}
+              </span>
+            </div>
           </div>
           <div className="space-y-4">
             {screeningRun.results.map((result) => (
               <ScreeningResultCard
                 key={result.id}
+                jobId={jobId}
                 result={result}
                 onDownloadResume={() => handleDownload(result.application_id)}
                 downloading={downloadingId === result.application_id}

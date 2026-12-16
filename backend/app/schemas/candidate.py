@@ -20,6 +20,7 @@ class CandidateUploadResult(BaseModel):
     status: str
     message: str
     candidate_id: int | None = None
+    application_id: int | None = None
     name: str | None = None
 
 

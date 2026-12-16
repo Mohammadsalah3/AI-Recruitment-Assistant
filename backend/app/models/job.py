@@ -9,7 +9,6 @@ from app.database.session import Base
 
 if TYPE_CHECKING:
     from app.models.application import Application
-    from app.models.match import Match
     from app.models.user import User
 
 
@@ -53,6 +52,5 @@ class Job(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), onupdate=func.now())
 
-    matches: Mapped[list["Match"]] = relationship(back_populates="job", cascade="all, delete-orphan")
     applications: Mapped[list["Application"]] = relationship(back_populates="job", cascade="all, delete-orphan")
     hr: Mapped["User | None"] = relationship()

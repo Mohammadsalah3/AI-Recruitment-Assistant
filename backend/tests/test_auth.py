@@ -81,12 +81,12 @@ async def test_login_unknown_email_rejected(client: AsyncClient) -> None:
 
 
 async def test_unauthenticated_request_rejected(client: AsyncClient) -> None:
-    response = await client.get("/results/1")
+    response = await client.get("/jobs/1/screening-runs")
     assert response.status_code == 401
 
 
 async def test_invalid_token_rejected(client: AsyncClient) -> None:
-    response = await client.get("/results/1", headers={"Authorization": "Bearer not-a-real-token"})
+    response = await client.get("/jobs/1/screening-runs", headers={"Authorization": "Bearer not-a-real-token"})
     assert response.status_code == 401
 
 
@@ -113,7 +113,7 @@ async def test_me_returns_authenticated_hr_user(client: AsyncClient, db_session:
 async def test_hr_user_can_reach_hr_endpoint(client: AsyncClient, db_session: AsyncSession) -> None:
     await _create_hr_user(db_session, "hr-access@example.com")
     token = await _login(client, "hr-access@example.com")
-    response = await client.get("/results/999999", headers={"Authorization": f"Bearer {token}"})
+    response = await client.get("/jobs/999999/screening-runs", headers={"Authorization": f"Bearer {token}"})
     # Authorization passes; the 404 comes from the business logic (job doesn't exist), not the auth layer.
     assert response.status_code == 404
 
@@ -121,7 +121,7 @@ async def test_hr_user_can_reach_hr_endpoint(client: AsyncClient, db_session: As
 async def test_candidate_user_rejected_from_hr_endpoint(client: AsyncClient) -> None:
     await _register_candidate(client, "cand-access@example.com")
     token = await _login(client, "cand-access@example.com")
-    response = await client.get("/results/999999", headers={"Authorization": f"Bearer {token}"})
+    response = await client.get("/jobs/999999/screening-runs", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 403
 
 

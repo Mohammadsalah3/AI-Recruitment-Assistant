@@ -8,7 +8,6 @@ from app.database.session import Base
 
 if TYPE_CHECKING:
     from app.models.application import Application
-    from app.models.match import Match
 
 
 class Candidate(Base):
@@ -41,7 +40,6 @@ class Candidate(Base):
     profile_embedding: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
     profile_embedding_source_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
-    matches: Mapped[list["Match"]] = relationship(back_populates="candidate", cascade="all, delete-orphan")
     applications: Mapped[list["Application"]] = relationship(
         back_populates="candidate", cascade="all, delete-orphan"
     )

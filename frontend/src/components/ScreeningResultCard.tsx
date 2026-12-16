@@ -1,11 +1,13 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import ScoreBadge from "./ScoreBadge";
 import RecommendationBadge from "./RecommendationBadge";
 import type { ScreeningResult } from "@/types/screening";
 
 interface ScreeningResultCardProps {
+  jobId: number;
   result: ScreeningResult;
   onDownloadResume: () => void;
   downloading?: boolean;
@@ -28,7 +30,7 @@ function SkillPill({ skill, tone }: { skill: string; tone: SkillTone }) {
   );
 }
 
-export default function ScreeningResultCard({ result, onDownloadResume, downloading }: ScreeningResultCardProps) {
+export default function ScreeningResultCard({ jobId, result, onDownloadResume, downloading }: ScreeningResultCardProps) {
   const [showBreakdown, setShowBreakdown] = useState(false);
   const [showQuestions, setShowQuestions] = useState(false);
 
@@ -220,6 +222,12 @@ export default function ScreeningResultCard({ result, onDownloadResume, download
         >
           {downloading ? "Downloading..." : "View CV"}
         </button>
+        <Link
+          href={`/chat/${jobId}?candidateId=${result.candidate_id}`}
+          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+        >
+          Ask AI about {result.candidate_name}
+        </Link>
       </div>
     </div>
   );

@@ -1,8 +1,14 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.schemas.candidate_analysis import RecommendationLevel
+RecommendationLevel = Literal[
+    "Strongly Recommended",
+    "Recommended",
+    "Consider with Reservations",
+    "Not Recommended",
+]
 
 
 class ScreeningAnalysis(BaseModel):

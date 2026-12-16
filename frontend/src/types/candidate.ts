@@ -3,6 +3,7 @@ export interface CandidateUploadResult {
   status: "success" | "error";
   message: string;
   candidate_id: number | null;
+  application_id: number | null;
   name: string | null;
 }
 
