@@ -32,6 +32,8 @@ class RateLimit:
 # Unauthenticated endpoints, keyed by client IP.
 LOGIN_LIMIT = RateLimit("login", limit=10, window_seconds=60)
 REGISTER_LIMIT = RateLimit("register", limit=10, window_seconds=3600)
+# Normal use is one refresh per tab every ~15 minutes; this only stops hammering.
+REFRESH_LIMIT = RateLimit("refresh", limit=30, window_seconds=60)
 
 # LLM/embedding-backed endpoints, keyed by user, to cap provider spend per account.
 AI_GENERATION_LIMIT = RateLimit("ai_generation", limit=20, window_seconds=600)

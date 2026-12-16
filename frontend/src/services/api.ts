@@ -13,31 +13,61 @@ import type {
 import type { RunScreeningRequest, ScreeningResult, ScreeningRun, ScreeningRunSummary } from "@/types/screening";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api/v1";
-const AUTH_TOKEN_STORAGE_KEY = "auth_token";
+// Sessions live in httpOnly cookies set by the API, out of reach of page scripts. Every request
+// sends them (credentials: "include") plus this header, which the API requires on cookie-authenticated
+// writes as CSRF protection.
+const CSRF_HEADERS = { "X-CSRF-Protection": "1" };
 
-export function getStoredToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
-}
-
-export function setStoredToken(token: string | null): void {
-  if (typeof window === "undefined") return;
-  if (token) {
-    window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
-  } else {
-    window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
-  }
-}
-
-// Called when an authenticated request is rejected with 401 (expired or revoked session).
+// Called when the session can't be renewed (logged out elsewhere, expired, or revoked).
 let unauthorizedHandler: (() => void) | null = null;
 
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
 }
 
-function handleUnauthorized(response: Response, sentToken: boolean): void {
-  if (response.status === 401 && sentToken) unauthorizedHandler?.();
+// Paths where a 401 means "wrong credentials" or "no session", never "try refreshing".
+const NO_REFRESH_PATHS = new Set(["/auth/login", "/auth/register", "/auth/refresh", "/auth/logout"]);
+
+let refreshInFlight: Promise<boolean> | null = null;
+
+/** Renew the access cookie. Concurrent callers share one request, since each refresh rotates the token. */
+function refreshSession(): Promise<boolean> {
+  refreshInFlight ??= fetch(`${API_BASE_URL}/auth/refresh`, {
+    method: "POST",
+    credentials: "include",
+    headers: CSRF_HEADERS,
+  })
+    .then((response) => response.ok)
+    .catch(() => false)
+    .finally(() => {
+      refreshInFlight = null;
+    });
+  return refreshInFlight;
+}
+
+/** fetch with session cookies; on a 401, refresh the session once and retry. */
+async function authFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const send = () =>
+    fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      credentials: "include",
+      headers: { ...CSRF_HEADERS, ...init.headers },
+    });
+
+  const response = await send();
+  if (response.status !== 401 || NO_REFRESH_PATHS.has(path)) return response;
+
+  if (await refreshSession()) {
+    const retried = await send();
+    if (retried.status !== 401) return retried;
+  }
+  unauthorizedHandler?.();
+  return response;
+}
+
+/** Remove the token older versions kept in localStorage (it was readable by any script on the page). */
+export function clearLegacyStoredToken(): void {
+  if (typeof window !== "undefined") window.localStorage.removeItem("auth_token");
 }
 
 /** Turn anything thrown into a message fit to show the user. */
@@ -78,18 +108,15 @@ async function extractErrorMessage(response: Response): Promise<string> {
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const isFormData = options.body instanceof FormData;
-  const token = getStoredToken();
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await authFetch(path, {
     ...options,
     headers: {
       ...(isFormData ? {} : { "Content-Type": "application/json" }),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...options.headers,
     },
   });
 
   if (!response.ok) {
-    handleUnauthorized(response, Boolean(token));
     throw new ApiError(response.status, await extractErrorMessage(response));
   }
 
@@ -116,6 +143,10 @@ export async function loginUser(payload: LoginRequest): Promise<TokenResponse> {
 
 export async function getCurrentUser(): Promise<User> {
   return request<User>("/auth/me");
+}
+
+export async function logoutUser(): Promise<void> {
+  await request<void>("/auth/logout", { method: "POST" });
 }
 
 export async function createJob(payload: JobCreateRequest): Promise<JobCreateResponse> {
@@ -201,12 +232,8 @@ export async function uploadMyResume(file: File): Promise<CandidateProfile> {
 }
 
 async function downloadFile(path: string, fallbackFilename: string): Promise<void> {
-  const token = getStoredToken();
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
+  const response = await authFetch(path);
   if (!response.ok) {
-    handleUnauthorized(response, Boolean(token));
     throw new ApiError(response.status, await extractErrorMessage(response));
   }
   const blob = await response.blob();

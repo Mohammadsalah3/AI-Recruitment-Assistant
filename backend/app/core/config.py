@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -38,7 +39,19 @@ class Settings(BaseSettings):
 
     SECRET_KEY: str = DEFAULT_SECRET_KEY
     JWT_ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
+    # Short-lived access token; the browser renews it silently with the refresh token.
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 14
+    # Two tabs refreshing at the same moment both send the same refresh token. A second use within
+    # this window is treated as that race, not as token theft.
+    REFRESH_REUSE_GRACE_SECONDS: int = 30
+
+    # Auth cookies. Secure defaults to on everywhere except local development (plain http).
+    COOKIE_SECURE: bool | None = None
+    # "lax" works when the frontend and API share a site (e.g. app.example.com + api.example.com).
+    # Use "none" only if they are on different sites; it requires Secure.
+    COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
+    COOKIE_DOMAIN: str | None = None
 
     # Simple per-process rate limits (see app/api/rate_limit.py).
     RATE_LIMIT_ENABLED: bool = True
@@ -47,7 +60,7 @@ class Settings(BaseSettings):
     def _require_real_secret_outside_local(self) -> "Settings":
         # Anyone who knows the default key can forge a token for any user, so refuse to start
         # anywhere but a local environment without a real one.
-        if self.ENVIRONMENT.lower() not in _LOCAL_ENVIRONMENTS and (
+        if not self.is_local and (
             self.SECRET_KEY == DEFAULT_SECRET_KEY or len(self.SECRET_KEY) < _MIN_SECRET_KEY_LENGTH
         ):
             raise ValueError(
@@ -55,7 +68,17 @@ class Settings(BaseSettings):
                 f"when ENVIRONMENT={self.ENVIRONMENT!r}. Generate one with: "
                 "python -c \"import secrets; print(secrets.token_urlsafe(48))\""
             )
+        if self.COOKIE_SAMESITE == "none" and not self.cookie_secure:
+            raise ValueError("COOKIE_SAMESITE=none requires secure cookies (COOKIE_SECURE=true).")
         return self
+
+    @property
+    def is_local(self) -> bool:
+        return self.ENVIRONMENT.lower() in _LOCAL_ENVIRONMENTS
+
+    @property
+    def cookie_secure(self) -> bool:
+        return self.COOKIE_SECURE if self.COOKIE_SECURE is not None else not self.is_local
 
 
 @lru_cache
