@@ -1,57 +1,44 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import Link from "next/link";
 import RequireRole from "@/components/RequireRole";
 import LoadingSpinner from "@/components/LoadingSpinner";
 import EmptyState from "@/components/EmptyState";
 import ApplicationStatusBadge from "@/components/ApplicationStatusBadge";
-import { ApiError, getMyApplications } from "@/services/api";
-import type { Application } from "@/types/application";
+import { Alert } from "@/components/ui/Alert";
+import { ButtonLink } from "@/components/ui/Button";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { useMyApplications } from "@/hooks/queries";
+import { errorMessage } from "@/services/api";
 
 function MyApplicationsPage() {
-  const [applications, setApplications] = useState<Application[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    getMyApplications()
-      .then(setApplications)
-      .catch((err) => setError(err instanceof ApiError || err instanceof Error ? err.message : "Failed to load applications."));
-  }, []);
+  const { data: applications, error, isPending } = useMyApplications();
 
   return (
     <div className="mx-auto max-w-3xl">
-      <div className="mb-8">
-        <h1 className="text-2xl font-semibold text-gray-900">My Applications</h1>
-        <p className="mt-1 text-sm text-gray-500">Track the status of the jobs you&apos;ve applied to.</p>
-      </div>
+      <PageHeader title="My applications" description="Where each of your applications stands." />
 
-      {error && (
-        <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>
-      )}
-
-      {!applications && !error && <LoadingSpinner label="Loading applications..." />}
+      {error && <Alert tone="error">{errorMessage(error, "Couldn't load your applications.")}</Alert>}
+      {isPending && <LoadingSpinner label="Loading applications…" />}
 
       {applications && applications.length === 0 && (
         <EmptyState
-          title="No applications yet"
-          description="Browse open roles and apply to see them listed here."
+          title="You haven't applied yet"
+          description="Find a role that fits and apply with your CV."
+          action={<ButtonLink href="/candidate">Browse open roles</ButtonLink>}
         />
       )}
 
       {applications && applications.length > 0 && (
-        <ul className="space-y-3">
+        <ul className="divide-y divide-line overflow-hidden rounded-panel border border-line bg-surface">
           {applications.map((application) => (
-            <li
-              key={application.id}
-              className="flex items-center justify-between rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
-            >
-              <div>
-                <Link href={`/candidate/jobs/${application.job_id}`} className="font-medium text-gray-900 hover:text-indigo-600">
+            <li key={application.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+              <div className="min-w-0">
+                <Link href={`/candidate/jobs/${application.job_id}`} className="font-semibold text-ink hover:text-primary hover:underline">
                   {application.job_title}
                 </Link>
-                <p className="mt-1 text-xs text-gray-500">
-                  Applied {new Date(application.created_at).toLocaleDateString()}
+                <p className="mt-0.5 text-xs text-ink-subtle">
+                  Applied <time dateTime={application.created_at}>{new Date(application.created_at).toLocaleDateString()}</time>
                 </p>
               </div>
               <ApplicationStatusBadge status={application.status} />

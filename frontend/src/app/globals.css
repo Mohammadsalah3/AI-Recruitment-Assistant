@@ -1,3 +1,57 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/*
+ * Design tokens (RGB channels so Tailwind can apply opacity).
+ * Palette: cool paper canvas, slate ink, evergreen for decisions, marigold only as a fill
+ * (never as text), red for problems. Every text/background pairing used meets WCAG AA.
+ */
+@layer base {
+  :root {
+    --color-canvas: 246 247 249; /* #F6F7F9 */
+    --color-surface: 255 255 255;
+    --color-sunken: 239 241 245; /* #EFF1F5 */
+    --color-ink: 27 34 48; /* #1B2230 */
+    --color-ink-muted: 82 92 110; /* #525C6E  6.6:1 on white */
+    --color-ink-subtle: 104 113 130; /* #687182  4.9:1 on white */
+    --color-line: 221 226 234; /* #DDE2EA */
+    --color-line-strong: 190 198 210; /* #BEC6D2 */
+
+    --color-primary: 15 107 88; /* #0F6B58  white text 6.4:1 */
+    --color-primary-hover: 10 86 71;
+    --color-primary-soft: 228 242 237;
+
+    --color-marigold: 242 182 48; /* #F2B630  fill only */
+    --color-slate-blue: 59 111 160; /* #3B6FA0 */
+
+    --color-danger: 180 35 24; /* #B42318  white text 6.5:1 */
+    --color-danger-soft: 253 238 236;
+    --color-warning: 133 88 0; /* #855800  text on warning-soft 6.1:1 */
+    --color-warning-soft: 253 245 220;
+    --color-info: 46 90 135; /* #2E5A87 */
+    --color-info-soft: 233 240 248;
+  }
+
+  html {
+    @apply bg-canvas text-ink antialiased;
+    font-feature-settings: "ss01";
+  }
+
+  /* One visible, consistent keyboard focus style everywhere. */
+  :focus-visible {
+    outline: 2px solid rgb(var(--color-primary));
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
