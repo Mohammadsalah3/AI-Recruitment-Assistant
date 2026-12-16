@@ -503,4 +503,12 @@ class LLMService:
         raise last_error
 
 
-llm_service = LLMService()
+def _build_llm_service() -> LLMService:
+    if settings.LLM_PROVIDER == "fake":
+        from app.services.fake_llm_service import FakeLLMService
+
+        return FakeLLMService()
+    return LLMService()
+
+
+llm_service = _build_llm_service()
