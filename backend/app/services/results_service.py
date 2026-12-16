@@ -5,15 +5,13 @@ from sqlalchemy.orm import selectinload
 from app.models.job import Job
 from app.models.match import Match
 from app.schemas.results import CandidateResult
-from app.services.matching_service import JobNotFoundError
+from app.services.matching_service import get_owned_job
 
 
 async def get_job_results(
-    db: AsyncSession, job_id: int, limit: int | None = None
+    db: AsyncSession, job_id: int, hr_id: int, limit: int | None = None
 ) -> tuple[Job, int, list[CandidateResult]]:
-    job = await db.get(Job, job_id)
-    if job is None:
-        raise JobNotFoundError(f"Job {job_id} not found.")
+    job = await get_owned_job(db, job_id, hr_id)
 
     query = (
         select(Match)

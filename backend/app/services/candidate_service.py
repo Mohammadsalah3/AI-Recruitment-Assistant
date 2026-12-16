@@ -1,5 +1,6 @@
 import logging
 
+from fastapi import UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,20 +12,32 @@ from app.services.resume_parser import ResumeParsingError, extract_text
 
 logger = logging.getLogger(__name__)
 
-_ALLOWED_CONTENT_TYPES = {"application/pdf"}
 MAX_RESUME_SIZE_BYTES = 5 * 1024 * 1024
+MAX_FILES_PER_BULK_UPLOAD = 20
+PDF_CONTENT_TYPE = "application/pdf"
+# The PDF spec allows the "%PDF-" header anywhere in the first 1024 bytes.
+_PDF_MAGIC = b"%PDF-"
+_PDF_MAGIC_SEARCH_WINDOW = 1024
 
 
 class InvalidResumeFileError(Exception):
     """Raised when an uploaded file is not an acceptable PDF resume."""
 
 
+async def read_upload_limited(file: UploadFile) -> bytes:
+    """Read at most MAX_RESUME_SIZE_BYTES + 1 bytes, so an oversized upload is never pulled into
+    memory in full; _validate_resume_file then rejects anything over the limit."""
+    return await file.read(MAX_RESUME_SIZE_BYTES + 1)
+
+
 def _validate_resume_file(filename: str, content_type: str | None, file_bytes: bytes) -> None:
+    # The client-supplied filename and content type are untrusted, so the file's own bytes decide
+    # whether it is a PDF. content_type is accepted for API compatibility but deliberately unused.
     if not file_bytes:
         raise InvalidResumeFileError("Uploaded file is empty.")
     if len(file_bytes) > MAX_RESUME_SIZE_BYTES:
         raise InvalidResumeFileError("Uploaded file exceeds the 5MB size limit.")
-    if not filename.lower().endswith(".pdf") and content_type not in _ALLOWED_CONTENT_TYPES:
+    if _PDF_MAGIC not in file_bytes[:_PDF_MAGIC_SEARCH_WINDOW]:
         raise InvalidResumeFileError("Only PDF files are supported.")
 
 
@@ -35,7 +48,9 @@ async def _parse_and_extract(file_bytes: bytes) -> tuple[str, CandidateExtracted
     return resume_text, extracted
 
 
-async def process_resume_upload(db: AsyncSession, filename: str, content_type: str | None, file_bytes: bytes) -> CandidateUploadResult:
+async def process_resume_upload(
+    db: AsyncSession, uploaded_by_id: int, filename: str, content_type: str | None, file_bytes: bytes
+) -> CandidateUploadResult:
     filename = filename or "unknown.pdf"
 
     try:
@@ -54,7 +69,12 @@ async def process_resume_upload(db: AsyncSession, filename: str, content_type: s
 
     candidate_name = extracted.name.strip() if extracted.name.strip() else filename
 
-    candidate = Candidate(name=candidate_name, resume_text=resume_text, extracted_data=extracted.model_dump())
+    candidate = Candidate(
+        name=candidate_name,
+        resume_text=resume_text,
+        extracted_data=extracted.model_dump(),
+        uploaded_by_id=uploaded_by_id,
+    )
     db.add(candidate)
     await db.commit()
     await db.refresh(candidate)
@@ -108,7 +128,9 @@ async def upsert_my_resume(
     candidate.extracted_data = extracted.model_dump()
     candidate.resume_file = file_bytes
     candidate.resume_filename = filename
-    candidate.resume_content_type = content_type or "application/pdf"
+    # Never store the client's content type: it would be echoed back on download, letting an
+    # uploader get e.g. text/html served from the API origin.
+    candidate.resume_content_type = PDF_CONTENT_TYPE
 
     await db.commit()
     await db.refresh(candidate)

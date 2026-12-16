@@ -7,7 +7,7 @@ from sqlalchemy.orm import selectinload
 from app.models.job import Job
 from app.models.match import Match
 from app.services.llm_service import llm_service
-from app.services.matching_service import JobNotFoundError
+from app.services.matching_service import get_owned_job
 
 
 class CandidateNotMatchedError(Exception):
@@ -36,10 +36,10 @@ def _match_context(match: Match) -> str:
     )
 
 
-async def answer_question(db: AsyncSession, job_id: int, candidate_id: int | None, question: str) -> str:
-    job = await db.get(Job, job_id)
-    if job is None:
-        raise JobNotFoundError(f"Job {job_id} not found.")
+async def answer_question(
+    db: AsyncSession, job_id: int, hr_id: int, candidate_id: int | None, question: str
+) -> str:
+    job = await get_owned_job(db, job_id, hr_id)
 
     result = await db.execute(
         select(Match)

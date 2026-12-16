@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_candidate_user, get_current_hr_user, get_current_user
+from app.api.files import pdf_file_response
 from app.database.session import get_db
 from app.models.user import User
 from app.schemas.application import (
@@ -121,8 +122,4 @@ async def download_application_resume(
     if not candidate.resume_file:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No resume on file for this application.")
 
-    return Response(
-        content=candidate.resume_file,
-        media_type=candidate.resume_content_type or "application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{candidate.resume_filename or "resume.pdf"}"'},
-    )
+    return pdf_file_response(candidate.resume_file, candidate.resume_filename)

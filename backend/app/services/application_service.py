@@ -1,4 +1,5 @@
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
@@ -42,7 +43,12 @@ async def apply_to_job(db: AsyncSession, candidate_user_id: int, job_id: int) ->
 
     application = Application(candidate_id=candidate.id, job_id=job_id, status=ApplicationStatus.APPLIED)
     db.add(application)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        # A concurrent duplicate request can pass the check above; the unique constraint decides.
+        await db.rollback()
+        raise DuplicateApplicationError("You have already applied to this job.") from exc
     await db.refresh(application)
     return application
 

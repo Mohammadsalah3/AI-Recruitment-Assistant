@@ -4,6 +4,8 @@ from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFil
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_candidate_user
+from app.api.files import pdf_file_response
+from app.api.rate_limit import RESUME_UPLOAD_LIMIT, limit_by_user
 from app.database.session import get_db
 from app.models.user import User
 from app.schemas.candidate import (
@@ -53,14 +55,18 @@ async def update_my_profile(
     return _to_profile_response(candidate)
 
 
-@router.post("/candidates/me/resume", response_model=CandidateProfileResponse)
+@router.post(
+    "/candidates/me/resume",
+    response_model=CandidateProfileResponse,
+    dependencies=[Depends(limit_by_user(RESUME_UPLOAD_LIMIT))],
+)
 async def upload_my_resume(
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_candidate_user),
     db: AsyncSession = Depends(get_db),
 ) -> CandidateProfileResponse:
     filename = file.filename or "resume.pdf"
-    file_bytes = await file.read()
+    file_bytes = await candidate_service.read_upload_limited(file)
 
     try:
         candidate = await candidate_service.upsert_my_resume(db, current_user, filename, file.content_type, file_bytes)
@@ -83,8 +89,4 @@ async def download_my_resume(
     if candidate is None or not candidate.resume_file:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No resume on file.")
 
-    return Response(
-        content=candidate.resume_file,
-        media_type=candidate.resume_content_type or "application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{candidate.resume_filename or "resume.pdf"}"'},
-    )
+    return pdf_file_response(candidate.resume_file, candidate.resume_filename)

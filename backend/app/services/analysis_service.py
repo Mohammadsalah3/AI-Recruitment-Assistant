@@ -16,14 +16,14 @@ DEFAULT_TOP_K = 3
 
 
 async def run_job_analysis(
-    db: AsyncSession, job_id: int, top_k: int = DEFAULT_TOP_K
+    db: AsyncSession, job_id: int, hr_id: int, top_k: int = DEFAULT_TOP_K
 ) -> tuple[Job, int, list[TopCandidateResult]]:
-    job, total_considered, _ = await matching_service.match_candidates_to_job(db, job_id, limit=top_k)
+    job, total_considered, _ = await matching_service.match_candidates_to_job(db, job_id, hr_id, limit=top_k)
 
     if total_considered == 0:
         return job, 0, []
 
-    await candidate_analysis_service.analyze_job_matches(db, job_id, limit=top_k)
+    await candidate_analysis_service.analyze_job_matches(db, job_id, hr_id, limit=top_k)
 
     query = (
         select(Match)

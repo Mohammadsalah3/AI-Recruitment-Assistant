@@ -2,6 +2,7 @@ import logging
 import math
 import re
 from collections import Counter
+from datetime import datetime, timezone
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,23 +19,101 @@ SKILL_WEIGHT = 0.3
 EXPERIENCE_WEIGHT = 0.2
 
 _PREFERRED_SKILL_WEIGHT = 0.5
-_YEARS_PATTERN = re.compile(r"(\d+(?:\.\d+)?)")
+
+# Common spellings mapped to one canonical name, so "JS" and "JavaScript" (or "Postgres" and
+# "PostgreSQL") count as the same skill. Values must not themselves be keys.
+_SKILL_ALIASES = {
+    "js": "javascript",
+    "ecmascript": "javascript",
+    "ts": "typescript",
+    "reactjs": "react",
+    "react.js": "react",
+    "nodejs": "node.js",
+    "node": "node.js",
+    "vuejs": "vue",
+    "vue.js": "vue",
+    "nextjs": "next.js",
+    "golang": "go",
+    "postgres": "postgresql",
+    "mongo": "mongodb",
+    "k8s": "kubernetes",
+    "amazon web services": "aws",
+    "google cloud platform": "gcp",
+    "google cloud": "gcp",
+    "csharp": "c#",
+    "c sharp": "c#",
+    "cpp": "c++",
+    "dotnet": ".net",
+    "sklearn": "scikit-learn",
+    "scikit learn": "scikit-learn",
+    "ml": "machine learning",
+    "nlp": "natural language processing",
+    "restful": "rest",
+}
+# Token separators deliberately exclude "-", ".", "+" and "#", so "objective-c", "node.js", "c++"
+# and "c#" each stay a single token and never match "c".
+_SKILL_TOKEN_SPLIT = re.compile(r"[\s/,;:()|&]+")
+
+_NUMBER = r"\d+(?:\.\d+)?"
+_CALENDAR_YEAR = r"(?:19[5-9]\d|20\d{2})"
+_RANGE_SEP = r"\s*(?:-|–|—|to|until)\s*"
+_DATE_RANGE_PATTERN = re.compile(
+    rf"\b({_CALENDAR_YEAR}){_RANGE_SEP}({_CALENDAR_YEAR}|present|now|current|today|date)\b"
+)
+_SINCE_YEAR_PATTERN = re.compile(rf"\b(?:since|from)\s+({_CALENDAR_YEAR})\b")
+_YEARS_RANGE_PATTERN = re.compile(rf"({_NUMBER}){_RANGE_SEP}({_NUMBER})\s*\+?\s*(?:years?|yrs?)\b")
+_YEARS_PATTERN = re.compile(rf"({_NUMBER})\s*\+?\s*(?:years?|yrs?)\b")
+_MONTHS_PATTERN = re.compile(rf"({_NUMBER})\s*(?:months?|mos?)\b")
+_BARE_NUMBER_PATTERN = re.compile(rf"(?<![\d.])({_NUMBER})(?![\d.])")
+_MAX_PLAUSIBLE_YEARS = 60.0
 
 
 class JobNotFoundError(Exception):
     """Raised when the job to match against does not exist."""
 
 
+async def get_owned_job(db: AsyncSession, job_id: int, hr_id: int) -> Job:
+    """Load a job only if it belongs to the given HR user; otherwise behave as if it doesn't exist."""
+    job = await db.get(Job, job_id)
+    if job is None or job.hr_id != hr_id:
+        raise JobNotFoundError(f"Job {job_id} not found.")
+    return job
+
+
 class JobNotAnalyzedError(Exception):
     """Raised when a job has no extracted requirements to match against."""
 
 
+def _canonical(text: str) -> str:
+    return _SKILL_ALIASES.get(text, text)
+
+
 def _normalize_skill(skill: str) -> str:
-    return skill.strip().lower()
+    collapsed = " ".join(skill.strip().lower().split())
+    return _canonical(collapsed)
+
+
+def _skill_tokens(skill: str) -> list[str]:
+    tokens: list[str] = []
+    for token in _SKILL_TOKEN_SPLIT.split(_normalize_skill(skill)):
+        if token:
+            tokens.extend(_canonical(token).split())
+    return tokens
+
+
+def _contains_run(haystack: list[str], needle: list[str]) -> bool:
+    n = len(needle)
+    return any(haystack[i : i + n] == needle for i in range(len(haystack) - n + 1))
 
 
 def _skill_matches(a: str, b: str) -> bool:
-    return a == b or a in b or b in a
+    """Whole-token match: "python" matches "advanced python" and "machine learning" matches
+    "machine learning engineering", but "r" never matches "react" and "java" never matches
+    "javascript" (the old substring check matched both)."""
+    tokens_a, tokens_b = _skill_tokens(a), _skill_tokens(b)
+    if not tokens_a or not tokens_b:
+        return False
+    return _contains_run(tokens_b, tokens_a) or _contains_run(tokens_a, tokens_b)
 
 
 def _skill_score(required: list[str], preferred: list[str], candidate_skills: list[str]) -> dict:
@@ -66,13 +145,42 @@ def _skill_score(required: list[str], preferred: list[str], candidate_skills: li
     }
 
 
-def _parse_years(text: str | None) -> float | None:
+def _parse_years(text: str | None, current_year: int | None = None) -> float | None:
+    """Parse a years-of-experience figure from free text.
+
+    Calendar years are never read as a duration ("2015-2020" is 5 years, not 2015), and a range
+    like "3-5 years" yields its lower bound, which is the minimum the text commits to.
+    """
     if not text:
         return None
-    match = _YEARS_PATTERN.search(text)
-    if not match:
-        return None
-    return float(match.group(1))
+    t = text.lower()
+    year_now = current_year or datetime.now(timezone.utc).year
+
+    if match := _DATE_RANGE_PATTERN.search(t):
+        start = int(match.group(1))
+        end_text = match.group(2)
+        end = int(end_text) if end_text.isdigit() else year_now
+        return float(end - start) if end >= start else None
+
+    if match := _SINCE_YEAR_PATTERN.search(t):
+        start = int(match.group(1))
+        return float(year_now - start) if year_now >= start else None
+
+    if match := _YEARS_RANGE_PATTERN.search(t):
+        return float(match.group(1))
+
+    years_match = _YEARS_PATTERN.search(t)
+    months_match = _MONTHS_PATTERN.search(t)
+    if years_match or months_match:
+        years = float(years_match.group(1)) if years_match else 0.0
+        months = float(months_match.group(1)) if months_match else 0.0
+        return years + months / 12
+
+    for match in _BARE_NUMBER_PATTERN.finditer(t):
+        value = float(match.group(1))
+        if value <= _MAX_PLAUSIBLE_YEARS:
+            return value
+    return None
 
 
 def _experience_score(required_text: str | None, candidate_text: str | None) -> dict:
@@ -141,18 +249,18 @@ def _candidate_embedding_text(candidate: Candidate) -> str:
 
 
 async def match_candidates_to_job(
-    db: AsyncSession, job_id: int, limit: int | None = None
+    db: AsyncSession, job_id: int, hr_id: int, limit: int | None = None
 ) -> tuple[Job, int, list[tuple[Match, Candidate]]]:
-    job = await db.get(Job, job_id)
-    if job is None:
-        raise JobNotFoundError(f"Job {job_id} not found.")
+    job = await get_owned_job(db, job_id, hr_id)
 
     if not job.extracted_requirements:
         raise JobNotAnalyzedError(
             "This job has no extracted requirements yet. Analyze it via POST /jobs before matching."
         )
 
-    result = await db.execute(select(Candidate))
+    # Only the candidates this HR user bulk-uploaded. Self-service candidate profiles reach HR
+    # exclusively through applications (see screening_service), never through this pipeline.
+    result = await db.execute(select(Candidate).where(Candidate.uploaded_by_id == hr_id))
     candidates = list(result.scalars().all())
 
     if not candidates:

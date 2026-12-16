@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_hr_user
+from app.api.rate_limit import SCREENING_LIMIT, limit_by_user
 from app.database.session import get_db
 from app.models.screening import ScreeningResult, ScreeningRun
 from app.models.user import User
@@ -71,7 +72,12 @@ def _to_summary_response(run: ScreeningRun) -> ScreeningRunSummaryResponse:
     )
 
 
-@router.post("/jobs/{job_id}/screening-runs", response_model=ScreeningRunResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/jobs/{job_id}/screening-runs",
+    response_model=ScreeningRunResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(limit_by_user(SCREENING_LIMIT))],
+)
 async def run_screening(
     job_id: int,
     payload: RunScreeningRequest,
