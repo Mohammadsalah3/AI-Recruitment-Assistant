@@ -1,4 +1,3 @@
-import type { AnalyzeRequest, AnalyzeResponse } from "@/types/analysis";
 import type { Application, ApplicationForHR, ApplicationStatus } from "@/types/application";
 import type { LoginRequest, RegisterRequest, TokenResponse, User } from "@/types/auth";
 import type { ChatRequest, ChatResponse } from "@/types/chat";
@@ -11,7 +10,6 @@ import type {
   JobGenerateRequest,
   JobUpdateRequest,
 } from "@/types/job";
-import type { JobResultsResponse } from "@/types/results";
 import type { RunScreeningRequest, ScreeningResult, ScreeningRun, ScreeningRunSummary } from "@/types/screening";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api/v1";
@@ -147,25 +145,14 @@ export async function generateJobPosting(payload: JobGenerateRequest): Promise<G
   });
 }
 
-export async function uploadCandidates(files: File[]): Promise<CandidateUploadResponse> {
+/** Bulk-import CVs as applications on one of the HR user's jobs. */
+export async function importApplications(jobId: number, files: File[]): Promise<CandidateUploadResponse> {
   const formData = new FormData();
   files.forEach((file) => formData.append("files", file));
-  return request<CandidateUploadResponse>("/candidates/upload", {
+  return request<CandidateUploadResponse>(`/jobs/${jobId}/applications/import`, {
     method: "POST",
     body: formData,
   });
-}
-
-export async function analyzeJob(payload: AnalyzeRequest): Promise<AnalyzeResponse> {
-  return request<AnalyzeResponse>("/analyze", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
-export async function getJobResults(jobId: number, limit?: number): Promise<JobResultsResponse> {
-  const query = limit ? `?limit=${limit}` : "";
-  return request<JobResultsResponse>(`/results/${jobId}${query}`);
 }
 
 export async function sendChatMessage(payload: ChatRequest): Promise<ChatResponse> {

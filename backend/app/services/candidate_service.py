@@ -4,7 +4,9 @@ from fastapi import UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.application import Application, ApplicationStatus
 from app.models.candidate import Candidate
+from app.models.job import Job
 from app.models.user import User
 from app.schemas.candidate import CandidateExtracted, CandidateUploadResult
 from app.services.llm_service import LLMExtractionError, llm_service
@@ -48,9 +50,11 @@ async def _parse_and_extract(file_bytes: bytes) -> tuple[str, CandidateExtracted
     return resume_text, extracted
 
 
-async def process_resume_upload(
-    db: AsyncSession, uploaded_by_id: int, filename: str, content_type: str | None, file_bytes: bytes
+async def import_resume_as_application(
+    db: AsyncSession, job: Job, filename: str, content_type: str | None, file_bytes: bytes
 ) -> CandidateUploadResult:
+    """HR bulk import: turn one CV into a candidate owned by the job's HR user plus an application
+    on that job, so it goes through the same screening pipeline as self-service applicants."""
     filename = filename or "unknown.pdf"
 
     try:
@@ -67,25 +71,34 @@ async def process_resume_upload(
         logger.error("Failed to extract candidate data from %s: %s", filename, exc)
         return CandidateUploadResult(filename=filename, status="error", message=str(exc))
 
-    candidate_name = extracted.name.strip() if extracted.name.strip() else filename
-
     candidate = Candidate(
-        name=candidate_name,
+        name=extracted.name.strip() or filename,
         resume_text=resume_text,
         extracted_data=extracted.model_dump(),
-        uploaded_by_id=uploaded_by_id,
+        uploaded_by_id=job.hr_id,
+        resume_file=file_bytes,
+        resume_filename=filename,
+        resume_content_type=PDF_CONTENT_TYPE,
     )
     db.add(candidate)
+    await db.flush()
+    application = Application(candidate_id=candidate.id, job_id=job.id, status=ApplicationStatus.APPLIED)
+    db.add(application)
     await db.commit()
-    await db.refresh(candidate)
 
     return CandidateUploadResult(
         filename=filename,
         status="success",
-        message="Resume processed successfully.",
+        message="Resume imported.",
         candidate_id=candidate.id,
+        application_id=application.id,
         name=candidate.name,
     )
+
+
+async def load_resume_file(db: AsyncSession, candidate_id: int) -> bytes | None:
+    """Fetch the stored PDF bytes (deferred on the model, so only loaded where they are served)."""
+    return await db.scalar(select(Candidate.resume_file).where(Candidate.id == candidate_id))
 
 
 async def get_profile_by_user(db: AsyncSession, user_id: int) -> Candidate | None:

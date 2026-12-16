@@ -5,6 +5,11 @@ from pypdf import PdfReader
 
 logger = logging.getLogger(__name__)
 
+# A long CV is around 20k characters. Far beyond that the text is almost certainly not a CV (or is
+# padded), and sending it to the LLM would cost a lot. Reject it with a clear message rather than
+# silently truncating, which could drop exactly the part the reviewer needs.
+MAX_RESUME_TEXT_CHARS = 60_000
+
 
 class ResumeParsingError(Exception):
     """Raised when a PDF cannot be read or contains no extractable text."""
@@ -32,5 +37,10 @@ def extract_text(file_bytes: bytes) -> str:
     if not text:
         raise ResumeParsingError(
             "No extractable text found in the PDF (it may be empty, corrupted, or a scanned image without OCR)."
+        )
+    if len(text) > MAX_RESUME_TEXT_CHARS:
+        raise ResumeParsingError(
+            f"This PDF contains {len(text):,} characters of text, far more than a CV. "
+            "Please upload a shorter document."
         )
     return text

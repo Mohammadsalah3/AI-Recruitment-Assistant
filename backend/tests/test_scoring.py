@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.services import matching_service as m
+from app.services import scoring as m
 
 
 @pytest.mark.parametrize(
@@ -25,7 +25,7 @@ from app.services import matching_service as m
     ],
 )
 def test_parse_years(text: str | None, expected: float | None) -> None:
-    assert m._parse_years(text, current_year=2026) == expected
+    assert m.parse_years(text, current_year=2026) == expected
 
 
 @pytest.mark.parametrize(
@@ -42,7 +42,7 @@ def test_parse_years(text: str | None, expected: float | None) -> None:
     ],
 )
 def test_skill_does_not_match_on_substring(required: str, candidate: str) -> None:
-    assert not m._skill_matches(m._normalize_skill(required), m._normalize_skill(candidate))
+    assert not m.skill_matches(m.normalize_skill(required), m.normalize_skill(candidate))
 
 
 @pytest.mark.parametrize(
@@ -60,18 +60,22 @@ def test_skill_does_not_match_on_substring(required: str, candidate: str) -> Non
     ],
 )
 def test_skill_matches_equivalent_names(required: str, candidate: str) -> None:
-    assert m._skill_matches(m._normalize_skill(required), m._normalize_skill(candidate))
+    assert m.skill_matches(m.normalize_skill(required), m.normalize_skill(candidate))
 
 
 def test_skill_score_no_false_positive_from_short_skill() -> None:
-    result = m._skill_score(["R", "Python"], [], ["React", "Python"])
+    result = m.skill_score(["R", "Python"], [], ["React", "Python"])
     assert result["matched_required_skills"] == ["python"]
     assert result["missing_required_skills"] == ["r"]
     assert result["score"] == pytest.approx(0.5)
 
 
+def test_additional_skills_excludes_already_matched() -> None:
+    assert m.additional_skills(["Python", "JS", "Kubernetes"], ["python"], ["javascript"]) == ["kubernetes"]
+
+
 def test_experience_score_with_date_range_is_not_inflated() -> None:
     # Previously "2019-2021" parsed as 2019 years and scored a perfect 1.0 against 5 required.
-    result = m._experience_score("5 years", "2019-2021")
+    result = m.experience_score("5 years", "2019-2021")
     assert result["candidate_years"] == 2.0
     assert result["score"] == pytest.approx(0.4)

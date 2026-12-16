@@ -1,11 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_hr_user, get_current_user
-from app.api.rate_limit import AI_GENERATION_LIMIT, SCREENING_LIMIT, limit_by_user
+from app.api.rate_limit import AI_GENERATION_LIMIT, limit_by_user
 from app.database.session import get_db
 from app.models.user import User
-from app.schemas.candidate_analysis import JobAnalysisResponse
 from app.schemas.job import (
     GeneratedJobPosting,
     JobCreateRequest,
@@ -14,11 +13,9 @@ from app.schemas.job import (
     JobResponse,
     JobUpdateRequest,
 )
-from app.schemas.match import CandidateMatchResult, JobMatchResponse, MatchAnalysis
-from app.services import candidate_analysis_service, job_service, matching_service
+from app.services import job_service
 from app.services.job_service import JobDeletionError, JobExtractionError
 from app.services.llm_service import LLMExtractionError, llm_service
-from app.services.matching_service import JobNotAnalyzedError, JobNotFoundError
 
 router = APIRouter()
 
@@ -147,62 +144,3 @@ async def close_job(
     except job_service.JobNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return JobResponse.model_validate(job)
-
-
-@router.post(
-    "/jobs/{job_id}/match",
-    response_model=JobMatchResponse,
-    dependencies=[Depends(limit_by_user(SCREENING_LIMIT))],
-)
-async def match_job_candidates(
-    job_id: int,
-    limit: int | None = Query(default=None, ge=1),
-    current_user: User = Depends(get_current_hr_user),
-    db: AsyncSession = Depends(get_db),
-) -> JobMatchResponse:
-    try:
-        job, total_considered, ranked = await matching_service.match_candidates_to_job(
-            db, job_id, current_user.id, limit=limit
-        )
-    except JobNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except JobNotAnalyzedError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-    results = [
-        CandidateMatchResult(
-            candidate_id=candidate.id,
-            candidate_name=candidate.name,
-            ranking=match.ranking,
-            match_score=match.match_score,
-            analysis=MatchAnalysis.model_validate(match.analysis_json),
-        )
-        for match, candidate in ranked
-    ]
-    return JobMatchResponse(
-        job_id=job.id,
-        job_title=job.title,
-        total_candidates_considered=total_considered,
-        results=results,
-    )
-
-
-@router.post(
-    "/jobs/{job_id}/analyze",
-    response_model=JobAnalysisResponse,
-    dependencies=[Depends(limit_by_user(SCREENING_LIMIT))],
-)
-async def analyze_job_candidates(
-    job_id: int,
-    limit: int | None = Query(default=None, ge=1),
-    current_user: User = Depends(get_current_hr_user),
-    db: AsyncSession = Depends(get_db),
-) -> JobAnalysisResponse:
-    try:
-        job, results = await candidate_analysis_service.analyze_job_matches(
-            db, job_id, current_user.id, limit=limit
-        )
-    except JobNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-
-    return JobAnalysisResponse(job_id=job.id, job_title=job.title, results=results)

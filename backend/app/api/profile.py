@@ -28,7 +28,7 @@ def _to_profile_response(candidate) -> CandidateProfileResponse:
         name=candidate.name,
         extracted_data=candidate.extracted_data,
         resume_filename=candidate.resume_filename,
-        has_resume=bool(candidate.resume_file),
+        has_resume=candidate.has_resume_file,
         created_at=candidate.created_at,
         updated_at=candidate.updated_at,
     )
@@ -86,7 +86,8 @@ async def download_my_resume(
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     candidate = await candidate_service.get_profile_by_user(db, current_user.id)
-    if candidate is None or not candidate.resume_file:
+    resume_file = await candidate_service.load_resume_file(db, candidate.id) if candidate else None
+    if candidate is None or not resume_file:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No resume on file.")
 
-    return pdf_file_response(candidate.resume_file, candidate.resume_filename)
+    return pdf_file_response(resume_file, candidate.resume_filename)

@@ -9,7 +9,6 @@ from app.database.session import Base
 
 if TYPE_CHECKING:
     from app.models.application import Application
-    from app.models.match import Match
     from app.models.user import User
 
 
@@ -47,12 +46,14 @@ class Job(Base):
 
     # Cached embedding of the job's requirements text, used by the screening pipeline so it
     # doesn't call the embedding provider again on every screening run for an unchanged job.
-    requirements_embedding: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
+    # Only the screening pipeline needs this, and undefers it explicitly.
+    requirements_embedding: Mapped[list[float] | None] = mapped_column(
+        JSON, nullable=True, deferred=True, deferred_raiseload=True
+    )
     requirements_embedding_source_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), onupdate=func.now())
 
-    matches: Mapped[list["Match"]] = relationship(back_populates="job", cascade="all, delete-orphan")
     applications: Mapped[list["Application"]] = relationship(back_populates="job", cascade="all, delete-orphan")
     hr: Mapped["User | None"] = relationship()
