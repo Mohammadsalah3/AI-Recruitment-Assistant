@@ -10,7 +10,7 @@ from app.models.application import Application
 from app.models.candidate import Candidate
 from app.models.job import Job
 from app.models.screening import ScreeningAiStatus, ScreeningResult, ScreeningRun, ScreeningRunStatus
-from app.services import application_service, matching_service
+from app.services import application_service, scoring
 from app.services.application_service import ApplicationNotFoundError
 from app.services.llm_service import EmbeddingError, LLMExtractionError, llm_service
 
@@ -37,16 +37,6 @@ def _hash_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _additional_skills(candidate_skills: list[str], matched_required: list[str], matched_preferred: list[str]) -> list[str]:
-    already_matched = [*matched_required, *matched_preferred]
-    candidate_n = list(dict.fromkeys(matching_service._normalize_skill(s) for s in candidate_skills if s.strip()))
-    return [
-        s
-        for s in candidate_n
-        if not any(matching_service._skill_matches(s, matched) for matched in already_matched)
-    ]
-
-
 async def _get_owned_job(db: AsyncSession, job_id: int, hr_id: int) -> Job:
     job = await db.get(Job, job_id)
     if job is None or job.hr_id != hr_id:
@@ -56,11 +46,11 @@ async def _get_owned_job(db: AsyncSession, job_id: int, hr_id: int) -> Job:
 
 async def _ensure_embeddings(db: AsyncSession, job: Job, candidates: list[Candidate]) -> str:
     """Populate/reuse cached embeddings for the job and candidates. Returns the semantic method used."""
-    job_text = matching_service._job_embedding_text(job)
+    job_text = scoring.job_embedding_text(job)
     job_hash = _hash_text(job_text)
     need_job = job.requirements_embedding is None or job.requirements_embedding_source_hash != job_hash
 
-    candidate_texts = {c.id: matching_service._candidate_embedding_text(c) for c in candidates}
+    candidate_texts = {c.id: scoring.candidate_embedding_text(c) for c in candidates}
     candidate_hashes = {cid: _hash_text(text) for cid, text in candidate_texts.items()}
     need_candidate_ids = [
         c.id
@@ -116,26 +106,26 @@ async def run_screening(db: AsyncSession, job_id: int, hr_id: int, top_k: int) -
     preferred_skills = req.get("preferred_skills", [])
     minimum_experience = req.get("minimum_experience", "")
 
-    job_text = matching_service._job_embedding_text(job)
+    job_text = scoring.job_embedding_text(job)
     scored: list[tuple[Application, float, dict, dict, float]] = []
     for application in applications:
         candidate = application.candidate
         data = candidate.extracted_data or {}
 
         if semantic_method == "embedding" and job.requirements_embedding and candidate.profile_embedding:
-            semantic_score = matching_service._cosine_similarity(job.requirements_embedding, candidate.profile_embedding)
+            semantic_score = scoring.cosine_similarity(job.requirements_embedding, candidate.profile_embedding)
         else:
-            candidate_text = matching_service._candidate_embedding_text(candidate)
-            semantic_score = matching_service._token_overlap_similarity(job_text, candidate_text)
+            candidate_text = scoring.candidate_embedding_text(candidate)
+            semantic_score = scoring.token_overlap_similarity(job_text, candidate_text)
         semantic_clamped = max(0.0, min(1.0, semantic_score))
 
-        skill_result = matching_service._skill_score(required_skills, preferred_skills, data.get("skills", []))
-        experience_result = matching_service._experience_score(minimum_experience, data.get("years_of_experience", ""))
+        skill_result = scoring.skill_score(required_skills, preferred_skills, data.get("skills", []))
+        experience_result = scoring.experience_score(minimum_experience, data.get("years_of_experience", ""))
 
         overall = (
-            matching_service.SEMANTIC_WEIGHT * semantic_clamped
-            + matching_service.SKILL_WEIGHT * skill_result["score"]
-            + matching_service.EXPERIENCE_WEIGHT * experience_result["score"]
+            scoring.SEMANTIC_WEIGHT * semantic_clamped
+            + scoring.SKILL_WEIGHT * skill_result["score"]
+            + scoring.EXPERIENCE_WEIGHT * experience_result["score"]
         ) * 100
 
         scored.append((application, semantic_clamped, skill_result, experience_result, overall))
@@ -150,9 +140,9 @@ async def run_screening(db: AsyncSession, job_id: int, hr_id: int, top_k: int) -
         applicant_count=len(applications),
         status=ScreeningRunStatus.RUNNING,
         scoring_weights={
-            "semantic": matching_service.SEMANTIC_WEIGHT,
-            "skills": matching_service.SKILL_WEIGHT,
-            "experience": matching_service.EXPERIENCE_WEIGHT,
+            "semantic": scoring.SEMANTIC_WEIGHT,
+            "skills": scoring.SKILL_WEIGHT,
+            "experience": scoring.EXPERIENCE_WEIGHT,
         },
     )
     db.add(run)
@@ -167,7 +157,7 @@ async def run_screening(db: AsyncSession, job_id: int, hr_id: int, top_k: int) -
             "matched_required_skills": skill_result["matched_required_skills"],
             "missing_required_skills": skill_result["missing_required_skills"],
             "matched_preferred_skills": skill_result["matched_preferred_skills"],
-            "additional_skills": _additional_skills(
+            "additional_skills": scoring.additional_skills(
                 data.get("skills", []), skill_result["matched_required_skills"], skill_result["matched_preferred_skills"]
             ),
         }

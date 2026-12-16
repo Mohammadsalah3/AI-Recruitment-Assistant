@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: str = ""
     ANTHROPIC_MODEL: str = "claude-sonnet-5"
 
+    # Per-request timeout (seconds) and SDK-level retries for both LLM providers. The SDK defaults
+    # (10 minutes, 2 retries) would let one stuck call hold a request or worker for half an hour.
+    LLM_TIMEOUT_SECONDS: float = 60.0
+    LLM_MAX_RETRIES: int = 2
+
     OPENAI_API_KEY: str = ""
     OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
 
