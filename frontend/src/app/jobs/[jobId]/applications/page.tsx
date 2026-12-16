@@ -1,31 +1,29 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import RequireRole from "@/components/RequireRole";
 import LoadingSpinner from "@/components/LoadingSpinner";
 import EmptyState from "@/components/EmptyState";
-import ApplicationStatusBadge from "@/components/ApplicationStatusBadge";
+import ApplicationStatusSelect from "@/components/ApplicationStatusSelect";
 import ScreeningProgress from "@/components/ScreeningProgress";
 import ScreeningResultCard from "@/components/ScreeningResultCard";
+import { Alert } from "@/components/ui/Alert";
+import { Button, buttonClasses } from "@/components/ui/Button";
+import { Field, Input } from "@/components/ui/Field";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { Panel } from "@/components/ui/Panel";
 import {
-  ApiError,
-  downloadApplicationResume,
-  getJob,
-  getJobApplications,
-  getLatestScreeningRun,
-  getScreeningRun,
-  runScreening,
-  updateApplicationStatus,
-} from "@/services/api";
-import type { Job } from "@/types/job";
-import type { ApplicationForHR, ApplicationStatus } from "@/types/application";
-import { isScreeningRunActive, type ScreeningRun } from "@/types/screening";
-
-const POLL_INTERVAL_MS = 2000;
-
-const STATUS_OPTIONS: ApplicationStatus[] = ["applied", "screening", "shortlisted", "interview", "rejected"];
+  useJob,
+  useJobApplications,
+  useLatestScreeningRun,
+  useRunScreening,
+  useUpdateApplicationStatus,
+} from "@/hooks/queries";
+import { downloadApplicationResume, errorMessage } from "@/services/api";
+import type { ApplicationStatus } from "@/types/application";
+import { isScreeningRunActive } from "@/types/screening";
 
 function JobApplicationsPage() {
   const params = useParams<{ jobId: string }>();
@@ -33,64 +31,30 @@ function JobApplicationsPage() {
   const jobId = Number(params.jobId);
   const screeningNotStarted = searchParams.get("screening") === "not-started";
 
-  const [job, setJob] = useState<Job | null>(null);
-  const [applications, setApplications] = useState<ApplicationForHR[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [updatingId, setUpdatingId] = useState<number | null>(null);
+  const { data: job } = useJob(jobId);
+  const applicationsQuery = useJobApplications(jobId);
+  const runQuery = useLatestScreeningRun(jobId);
+  const runScreening = useRunScreening(jobId);
+  const updateStatus = useUpdateApplicationStatus(jobId);
+
+  const applications = applicationsQuery.data;
+  const run = runQuery.data ?? null;
+  const applicantCount = applications?.length ?? 0;
+  const runActive = run !== null && isScreeningRunActive(run);
+
+  const [topKInput, setTopKInput] = useState<number | null>(null);
+  const topK = Math.max(1, Math.min(applicantCount || 1, topKInput ?? 10));
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
   const [rowError, setRowError] = useState<string | null>(null);
 
-  const [topK, setTopK] = useState(10);
-  const [screeningRun, setScreeningRun] = useState<ScreeningRun | null>(null);
-  // True only while the "queue a run" request itself is in flight; the run is then polled.
-  const [screeningLoading, setScreeningLoading] = useState(false);
-  const [screeningError, setScreeningError] = useState<string | null>(null);
-  const [loadingPastRun, setLoadingPastRun] = useState(true);
+  const statusById = new Map(applications?.map((a) => [a.id, a.status]));
 
-  useEffect(() => {
-    getJob(jobId).then(setJob).catch(() => undefined);
-    getJobApplications(jobId)
-      .then((apps) => {
-        setApplications(apps);
-        setTopK((prev) => Math.min(prev, Math.max(apps.length, 1)));
-      })
-      .catch((err) => setError(err instanceof ApiError || err instanceof Error ? err.message : "Failed to load applications."));
-  }, [jobId]);
-
-  useEffect(() => {
-    getLatestScreeningRun(jobId)
-      .then(setScreeningRun)
-      .catch(() => undefined)
-      .finally(() => setLoadingPastRun(false));
-  }, [jobId]);
-
-  // Poll a queued/running run (including one started before this page was opened) until it ends.
-  const activeRunId = screeningRun && isScreeningRunActive(screeningRun) ? screeningRun.id : null;
-  const activeRunProgress = screeningRun?.progress_done;
-  const activeRunStatus = screeningRun?.status;
-  useEffect(() => {
-    if (activeRunId === null) return;
-    const timer = window.setTimeout(() => {
-      getScreeningRun(jobId, activeRunId)
-        .then(setScreeningRun)
-        .catch((err) =>
-          setScreeningError(err instanceof ApiError || err instanceof Error ? err.message : "Lost track of the screening run.")
-        );
-    }, POLL_INTERVAL_MS);
-    return () => window.clearTimeout(timer);
-  }, [jobId, activeRunId, activeRunProgress, activeRunStatus]);
-
-  async function handleStatusChange(applicationId: number, status: ApplicationStatus) {
+  function changeStatus(applicationId: number, status: ApplicationStatus) {
     setRowError(null);
-    setUpdatingId(applicationId);
-    try {
-      const updated = await updateApplicationStatus(applicationId, status);
-      setApplications((prev) => prev?.map((a) => (a.id === applicationId ? updated : a)) ?? prev);
-    } catch (err) {
-      setRowError(err instanceof ApiError || err instanceof Error ? err.message : "Failed to update status.");
-    } finally {
-      setUpdatingId(null);
-    }
+    updateStatus.mutate(
+      { applicationId, status },
+      { onError: (err) => setRowError(errorMessage(err, "Couldn't update the status.")) }
+    );
   }
 
   async function handleDownload(applicationId: number) {
@@ -99,179 +63,154 @@ function JobApplicationsPage() {
     try {
       await downloadApplicationResume(applicationId);
     } catch (err) {
-      setRowError(err instanceof ApiError || err instanceof Error ? err.message : "Failed to download resume.");
+      setRowError(errorMessage(err, "Couldn't open the CV."));
     } finally {
       setDownloadingId(null);
     }
   }
 
-  const handleRunScreening = useCallback(async () => {
-    setScreeningError(null);
-    setScreeningLoading(true);
-    try {
-      const run = await runScreening(jobId, { top_k: topK });
-      setScreeningRun(run);
-    } catch (err) {
-      setScreeningError(err instanceof ApiError || err instanceof Error ? err.message : "Failed to run AI screening.");
-    } finally {
-      setScreeningLoading(false);
-    }
-  }, [jobId, topK]);
-
-  const applicantCount = applications?.length ?? 0;
-
   return (
-    <div className="mx-auto max-w-4xl">
-      <Link href={`/jobs/${jobId}`} className="text-sm text-indigo-600 hover:underline">
-        &larr; Back to job
-      </Link>
+    <div className="mx-auto max-w-4xl space-y-6">
+      <PageHeader
+        back={{ href: `/jobs/${jobId}`, label: job ? job.title : "Job" }}
+        title="Applicants"
+        description={
+          applications
+            ? `${applicantCount} ${applicantCount === 1 ? "person has" : "people have"} applied${job ? ` to ${job.title}` : ""}.`
+            : undefined
+        }
+      />
 
-      <div className="mt-4 mb-6">
-        <h1 className="text-2xl font-semibold text-gray-900">Applications{job ? ` for ${job.title}` : ""}</h1>
-        <p className="mt-1 text-sm text-gray-500">
-          {applications ? `${applicantCount} applicant${applicantCount === 1 ? "" : "s"}` : "Candidates who have applied to this job."}
-        </p>
-      </div>
-
-      {screeningNotStarted && !screeningRun && (
-        <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800" role="status">
-          Your CVs were imported, but AI screening couldn&apos;t be started. Use &ldquo;Run AI Screening&rdquo; below to start it.
-        </div>
+      {screeningNotStarted && !run && (
+        <Alert tone="warning" title="Screening didn't start">
+          Your CVs were imported, but screening couldn&apos;t be started. Start it below.
+        </Alert>
       )}
-      {error && (
-        <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>
+      {applicationsQuery.error && (
+        <Alert tone="error">{errorMessage(applicationsQuery.error, "Couldn't load applicants.")}</Alert>
       )}
-      {rowError && (
-        <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{rowError}</div>
-      )}
-
-      {!applications && !error && <LoadingSpinner label="Loading applications..." />}
+      {rowError && <Alert tone="error">{rowError}</Alert>}
+      {applicationsQuery.isPending && <LoadingSpinner label="Loading applicants…" />}
 
       {applications && applications.length === 0 && (
-        <EmptyState title="No applications yet" description="Applications will show up here once candidates apply." />
+        <EmptyState
+          title="No applicants yet"
+          description="Applicants appear here once candidates apply to the published job, or when you import CVs with Quick match."
+        />
       )}
 
       {applications && applications.length > 0 && (
         <>
-          <div className="mb-6 rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-            <div className="flex flex-wrap items-end justify-between gap-4">
-              <div>
-                <h2 className="font-semibold text-gray-900">Run AI Screening</h2>
-                <p className="mt-1 text-sm text-gray-500">
-                  Rank applicants by semantic fit, skill match, and experience, then generate hiring
-                  insights and interview questions for the top candidates.
-                </p>
-              </div>
-              <div className="flex items-end gap-3">
-                <div>
-                  <label htmlFor="top-k-input" className="mb-1 block text-xs font-medium text-gray-600">
-                    Top K
-                  </label>
-                  <input
-                    id="top-k-input"
-                    type="number"
-                    min={1}
-                    max={applicantCount}
-                    value={topK}
-                    onChange={(e) => setTopK(Math.max(1, Math.min(applicantCount, Number(e.target.value) || 1)))}
-                    className="w-24 rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={handleRunScreening}
-                  disabled={screeningLoading || applicantCount === 0 || activeRunId !== null}
-                  className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
-                >
-                  {screeningLoading ? "Starting..." : activeRunId !== null ? "Screening in progress" : "Run AI Screening"}
-                </button>
-              </div>
-            </div>
-            {screeningError && <p className="mt-3 text-sm text-rose-700">{screeningError}</p>}
-          </div>
-
-          <ul className="mb-8 space-y-3">
-            {applications.map((application) => (
-              <li
-                key={application.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
+          <Panel
+            title="AI screening"
+            description="Ranks every applicant by role fit, skills and experience, then writes up the top candidates."
+          >
+            {runActive && run ? (
+              <ScreeningProgress run={run} />
+            ) : (
+              <form
+                className="flex flex-wrap items-end gap-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  runScreening.mutate(topK);
+                }}
               >
-                <div>
-                  <div className="font-medium text-gray-900">{application.candidate_name}</div>
-                  {application.candidate_email && <div className="text-xs text-gray-500">{application.candidate_email}</div>}
-                  <div className="mt-1 text-xs text-gray-400">
-                    Applied {new Date(application.created_at).toLocaleDateString()}
+                <Field label="Write up the top" className="w-32">
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="number"
+                      min={1}
+                      max={applicantCount}
+                      value={topK}
+                      onChange={(e) => setTopKInput(Number(e.target.value) || 1)}
+                      className="tabular-nums"
+                    />
+                  )}
+                </Field>
+                <Button type="submit" loading={runScreening.isPending}>
+                  {run ? "Run screening again" : "Run screening"}
+                </Button>
+                {run?.status === "completed" && (
+                  <p className="text-xs text-ink-subtle sm:ml-auto">
+                    Last run {new Date(run.created_at).toLocaleString()}
+                  </p>
+                )}
+              </form>
+            )}
+            {runScreening.error && (
+              <Alert tone="error" className="mt-3">
+                {errorMessage(runScreening.error, "Couldn't start screening.")}
+              </Alert>
+            )}
+            {run?.status === "failed" && (
+              <Alert tone="error" className="mt-3" title="The last screening run failed">
+                {run.error_message ?? "Something went wrong."} Run it again to retry.
+              </Alert>
+            )}
+          </Panel>
+
+          {run?.status === "completed" && run.results.length > 0 && (
+            <Panel
+              flush
+              title={`Shortlist: top ${run.results.length} of ${run.applicant_count}`}
+              description="Ranked by overall match. The bar shows how role fit, skills and experience add up to it."
+              actions={
+                <Link href={`/chat/${jobId}`} className={buttonClasses("secondary", "sm")}>
+                  Ask about the shortlist
+                </Link>
+              }
+            >
+              <ul className="divide-y divide-line">
+                {run.results.map((result) => (
+                  <ScreeningResultCard
+                    key={result.id}
+                    jobId={jobId}
+                    result={result}
+                    weights={run.scoring_weights}
+                    status={statusById.get(result.application_id)}
+                    onStatusChange={(status) => changeStatus(result.application_id, status)}
+                    statusUpdating={updateStatus.isPending && updateStatus.variables?.applicationId === result.application_id}
+                    onDownloadResume={() => handleDownload(result.application_id)}
+                    downloading={downloadingId === result.application_id}
+                  />
+                ))}
+              </ul>
+            </Panel>
+          )}
+
+          <Panel flush title="All applicants">
+            <ul className="divide-y divide-line">
+              {applications.map((application) => (
+                <li key={application.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+                  <div className="min-w-0">
+                    <p className="font-medium text-ink">{application.candidate_name}</p>
+                    <p className="text-xs text-ink-subtle">
+                      {application.candidate_email ? `${application.candidate_email}, ` : ""}applied{" "}
+                      {new Date(application.created_at).toLocaleDateString()}
+                    </p>
                   </div>
-                </div>
-
-                <div className="flex items-center gap-3">
-                  <ApplicationStatusBadge status={application.status} />
-                  <select
-                    value={application.status}
-                    disabled={updatingId === application.id}
-                    onChange={(e) => handleStatusChange(application.id, e.target.value as ApplicationStatus)}
-                    className="rounded-lg border border-gray-300 px-2 py-1.5 text-sm text-gray-700 disabled:opacity-60"
-                  >
-                    {STATUS_OPTIONS.map((status) => (
-                      <option key={status} value={status}>
-                        {status}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => handleDownload(application.id)}
-                    disabled={downloadingId === application.id}
-                    className="rounded-lg border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-60"
-                  >
-                    {downloadingId === application.id ? "Downloading..." : "CV"}
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ul>
+                  <div className="flex items-center gap-2">
+                    <ApplicationStatusSelect
+                      value={application.status}
+                      onChange={(status) => changeStatus(application.id, status)}
+                      candidateName={application.candidate_name}
+                      disabled={updateStatus.isPending && updateStatus.variables?.applicationId === application.id}
+                    />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => handleDownload(application.id)}
+                      loading={downloadingId === application.id}
+                    >
+                      CV<span className="sr-only"> for {application.candidate_name}</span>
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </Panel>
         </>
-      )}
-
-      {loadingPastRun && applications && applications.length > 0 && (
-        <LoadingSpinner label="Checking for previous screening results..." />
-      )}
-
-      {screeningRun && isScreeningRunActive(screeningRun) && <ScreeningProgress run={screeningRun} />}
-
-      {screeningRun?.status === "failed" && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">
-          The last screening run failed: {screeningRun.error_message ?? "unknown error"}. You can run it again.
-        </div>
-      )}
-
-      {screeningRun?.status === "completed" && (
-        <div>
-          <div className="mb-4 flex items-baseline justify-between">
-            <h2 className="text-lg font-semibold text-gray-900">
-              Screening Results (Top {screeningRun.results.length} of {screeningRun.applicant_count})
-            </h2>
-            <div className="flex items-center gap-4">
-              <Link href={`/chat/${jobId}`} className="text-sm font-medium text-indigo-600 hover:underline">
-                Ask AI about these candidates
-              </Link>
-              <span className="text-xs text-gray-400">
-                Run on {new Date(screeningRun.created_at).toLocaleString()}
-              </span>
-            </div>
-          </div>
-          <div className="space-y-4">
-            {screeningRun.results.map((result) => (
-              <ScreeningResultCard
-                key={result.id}
-                jobId={jobId}
-                result={result}
-                onDownloadResume={() => handleDownload(result.application_id)}
-                downloading={downloadingId === result.application_id}
-              />
-            ))}
-          </div>
-        </div>
       )}
     </div>
   );

@@ -5,17 +5,21 @@ import { useRouter } from "next/navigation";
 import RequireRole from "@/components/RequireRole";
 import UploadForm from "@/components/UploadForm";
 import TopKSelector from "@/components/TopKSelector";
-import LoadingSpinner from "@/components/LoadingSpinner";
-import { ApiError, createJob, importApplications, runScreening } from "@/services/api";
+import { Alert } from "@/components/ui/Alert";
+import { Button } from "@/components/ui/Button";
+import { Field, Input, Textarea } from "@/components/ui/Field";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { Panel } from "@/components/ui/Panel";
+import { cx } from "@/lib/cx";
+import { createJob, errorMessage, importApplications, runScreening } from "@/services/api";
 
-type SubmitStep = "idle" | "creating-job" | "importing-cvs" | "queueing";
+type Step = "creating-job" | "importing-cvs" | "queueing";
 
-const STEP_LABELS: Record<SubmitStep, string | undefined> = {
-  idle: undefined,
-  "creating-job": "Saving job description...",
-  "importing-cvs": "Uploading and reading CVs...",
-  queueing: "Starting AI screening...",
-};
+const STEPS: Array<{ id: Step; label: string }> = [
+  { id: "creating-job", label: "Save the job" },
+  { id: "importing-cvs", label: "Read the CVs" },
+  { id: "queueing", label: "Start screening" },
+];
 
 interface FormErrors {
   jobTitle?: string;
@@ -23,7 +27,38 @@ interface FormErrors {
   files?: string;
 }
 
-function HomePage() {
+function StepList({ current }: { current: Step }) {
+  const currentIndex = STEPS.findIndex((s) => s.id === current);
+  return (
+    <ol className="space-y-2" aria-label="Progress">
+      {STEPS.map((step, index) => {
+        const state = index < currentIndex ? "done" : index === currentIndex ? "current" : "todo";
+        return (
+          <li key={step.id} className="flex items-center gap-3 text-sm" aria-current={state === "current" ? "step" : undefined}>
+            <span
+              aria-hidden="true"
+              className={cx(
+                "flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold tabular-nums",
+                state === "done" && "bg-primary text-white",
+                state === "current" && "border-2 border-primary text-primary",
+                state === "todo" && "border border-line-strong text-ink-subtle"
+              )}
+            >
+              {state === "done" ? "✓" : index + 1}
+            </span>
+            <span className={cx(state === "todo" ? "text-ink-subtle" : "text-ink", state === "current" && "font-semibold")}>
+              {step.label}
+              {state === "current" && "…"}
+              <span className="sr-only">{state === "done" ? " (done)" : state === "current" ? " (in progress)" : ""}</span>
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function QuickMatchPage() {
   const router = useRouter();
 
   const [jobTitle, setJobTitle] = useState("");
@@ -32,16 +67,15 @@ function HomePage() {
   const [topK, setTopK] = useState(3);
 
   const [errors, setErrors] = useState<FormErrors>({});
-  const [step, setStep] = useState<SubmitStep>("idle");
+  const [step, setStep] = useState<Step | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const isSubmitting = step !== "idle";
-
-  async function handleAnalyze() {
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
     const newErrors: FormErrors = {};
-    if (!jobTitle.trim()) newErrors.jobTitle = "Job title is required.";
-    if (!jobDescription.trim()) newErrors.jobDescription = "Job description is required.";
-    if (files.length === 0) newErrors.files = "Please upload at least one CV file.";
+    if (!jobTitle.trim()) newErrors.jobTitle = "Enter the job title.";
+    if (!jobDescription.trim()) newErrors.jobDescription = "Paste the job description.";
+    if (files.length === 0) newErrors.files = "Add at least one CV.";
     setErrors(newErrors);
     if (Object.keys(newErrors).length > 0) return;
 
@@ -55,7 +89,7 @@ function HomePage() {
       const successCount = importResult.results.filter((result) => result.status === "success").length;
       if (successCount === 0) {
         const reasons = importResult.results.map((r) => `${r.filename}: ${r.message}`).join(" ");
-        throw new Error(`None of the CVs could be processed. ${reasons}`);
+        throw new Error(`None of the CVs could be read. ${reasons}`);
       }
 
       // Screening runs in the background; the applications page shows progress and results. The job
@@ -70,87 +104,60 @@ function HomePage() {
       }
       router.push(`/jobs/${job.job_id}/applications${query}`);
     } catch (err) {
-      setSubmitError(
-        err instanceof ApiError || err instanceof Error ? err.message : "Something went wrong. Please try again."
-      );
-      setStep("idle");
+      setSubmitError(errorMessage(err));
+      setStep(null);
     }
   }
 
+  const busy = step !== null;
+
   return (
     <div className="mx-auto max-w-3xl">
-      <div className="mb-8">
-        <h1 className="text-2xl font-semibold text-gray-900">Find your best-fit candidates</h1>
-        <p className="mt-1 text-sm text-gray-500">
-          Paste a job description, upload CVs, and let AI rank and analyze your candidates.
-        </p>
-      </div>
+      <PageHeader
+        title="Quick match"
+        description="Paste a job description and drop in the CVs you have. Each candidate is ranked against the role, with the reasons shown."
+      />
 
-      <div className="space-y-6 rounded-xl border border-gray-200 bg-white p-6 shadow-sm">
-        <div>
-          <label htmlFor="job-title" className="mb-2 block text-sm font-medium text-gray-700">
-            Job Title
-          </label>
-          <input
-            id="job-title"
-            type="text"
-            value={jobTitle}
-            onChange={(e) => setJobTitle(e.target.value)}
-            placeholder="e.g. AI Engineer"
-            disabled={isSubmitting}
-            className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-1 disabled:bg-gray-50 ${
-              errors.jobTitle
-                ? "border-rose-400 focus:border-rose-400 focus:ring-rose-400"
-                : "border-gray-300 focus:border-indigo-500 focus:ring-indigo-500"
-            }`}
-          />
-          {errors.jobTitle && <p className="mt-1 text-sm text-rose-600">{errors.jobTitle}</p>}
-        </div>
-
-        <div>
-          <label htmlFor="job-description" className="mb-2 block text-sm font-medium text-gray-700">
-            Job Description
-          </label>
-          <textarea
-            id="job-description"
-            value={jobDescription}
-            onChange={(e) => setJobDescription(e.target.value)}
-            placeholder="Paste the full job description here..."
-            rows={10}
-            disabled={isSubmitting}
-            className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-1 disabled:bg-gray-50 ${
-              errors.jobDescription
-                ? "border-rose-400 focus:border-rose-400 focus:ring-rose-400"
-                : "border-gray-300 focus:border-indigo-500 focus:ring-indigo-500"
-            }`}
-          />
-          {errors.jobDescription && <p className="mt-1 text-sm text-rose-600">{errors.jobDescription}</p>}
-        </div>
-
-        <UploadForm files={files} onFilesChange={setFiles} error={errors.files} disabled={isSubmitting} />
-
-        <div className="max-w-xs">
-          <TopKSelector value={topK} onChange={setTopK} disabled={isSubmitting} />
-        </div>
-
-        {submitError && (
-          <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-            {submitError}
+      <form onSubmit={handleSubmit} noValidate>
+        <Panel>
+          <div className="space-y-5">
+            <Field label="Job title" error={errors.jobTitle}>
+              {(control) => (
+                <Input {...control} value={jobTitle} onChange={(e) => setJobTitle(e.target.value)} placeholder="e.g. Machine learning engineer" disabled={busy} />
+              )}
+            </Field>
+            <Field label="Job description" error={errors.jobDescription}>
+              {(control) => (
+                <Textarea
+                  {...control}
+                  value={jobDescription}
+                  onChange={(e) => setJobDescription(e.target.value)}
+                  placeholder="Paste the full description, including required skills and experience."
+                  rows={9}
+                  disabled={busy}
+                />
+              )}
+            </Field>
+            <UploadForm files={files} onFilesChange={setFiles} error={errors.files} disabled={busy} />
+            <div className="max-w-sm">
+              <TopKSelector value={topK} onChange={setTopK} disabled={busy} />
+            </div>
           </div>
-        )}
 
-        {isSubmitting ? (
-          <LoadingSpinner label={STEP_LABELS[step]} />
-        ) : (
-          <button
-            type="button"
-            onClick={handleAnalyze}
-            className="w-full rounded-lg bg-indigo-600 px-4 py-3 text-sm font-semibold text-white hover:bg-indigo-700"
-          >
-            Analyze Candidates
-          </button>
-        )}
-      </div>
+          {submitError && (
+            <Alert tone="error" className="mt-5">
+              {submitError}
+            </Alert>
+          )}
+
+          <div className="mt-6 flex flex-col gap-4 border-t border-line pt-5 sm:flex-row sm:items-center sm:justify-between">
+            {busy && step ? <StepList current={step} /> : <p className="text-sm text-ink-muted">Saved as a draft job you can reopen any time.</p>}
+            <Button type="submit" loading={busy} className="sm:min-w-44">
+              {busy ? "Working…" : "Rank candidates"}
+            </Button>
+          </div>
+        </Panel>
+      </form>
     </div>
   );
 }
@@ -158,7 +165,7 @@ function HomePage() {
 export default function Page() {
   return (
     <RequireRole role="hr">
-      <HomePage />
+      <QuickMatchPage />
     </RequireRole>
   );
 }

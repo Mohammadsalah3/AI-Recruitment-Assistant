@@ -1,70 +1,56 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import Link from "next/link";
 import RequireRole from "@/components/RequireRole";
 import JobStatusBadge from "@/components/JobStatusBadge";
 import LoadingSpinner from "@/components/LoadingSpinner";
-import { ApiError, listJobs } from "@/services/api";
-import type { Job } from "@/types/job";
+import EmptyState from "@/components/EmptyState";
+import { Alert } from "@/components/ui/Alert";
+import { ButtonLink } from "@/components/ui/Button";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { useJobs } from "@/hooks/queries";
+import { errorMessage } from "@/services/api";
 
 function JobsDashboard() {
-  const [jobs, setJobs] = useState<Job[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    listJobs()
-      .then(setJobs)
-      .catch((err) => setError(err instanceof ApiError || err instanceof Error ? err.message : "Failed to load jobs."));
-  }, []);
+  const { data: jobs, error, isPending } = useJobs();
 
   return (
     <div className="mx-auto max-w-4xl">
-      <div className="mb-8 flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold text-gray-900">Your Job Postings</h1>
-          <p className="mt-1 text-sm text-gray-500">Create, edit, and publish job postings.</p>
-        </div>
-        <Link
-          href="/jobs/new"
-          className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
-        >
-          + Create Job
-        </Link>
-      </div>
+      <PageHeader
+        title="Jobs"
+        description="Your job postings. Open one to edit it, publish it, or review its applicants."
+        actions={<ButtonLink href="/jobs/new">Create job</ButtonLink>}
+      />
 
-      {error && (
-        <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-          {error}
-        </div>
-      )}
-
-      {!jobs && !error && <LoadingSpinner label="Loading jobs..." />}
+      {error && <Alert tone="error">{errorMessage(error, "Couldn't load your jobs.")}</Alert>}
+      {isPending && <LoadingSpinner label="Loading jobs…" />}
 
       {jobs && jobs.length === 0 && (
-        <div className="rounded-xl border border-dashed border-gray-300 bg-white p-10 text-center text-sm text-gray-500">
-          You haven&apos;t created any job postings yet.
-        </div>
+        <EmptyState
+          title="No jobs yet"
+          description="Create a job to start collecting applications, or use Quick match to rank a stack of CVs right away."
+          action={<ButtonLink href="/jobs/new">Create job</ButtonLink>}
+        />
       )}
 
       {jobs && jobs.length > 0 && (
-        <ul className="space-y-3">
+        <ul className="divide-y divide-line overflow-hidden rounded-panel border border-line bg-surface">
           {jobs.map((job) => (
             <li key={job.id}>
               <Link
                 href={`/jobs/${job.id}`}
-                className="flex items-center justify-between rounded-xl border border-gray-200 bg-white p-4 shadow-sm hover:border-indigo-300"
+                className="flex items-start justify-between gap-4 px-5 py-4 hover:bg-sunken/60 focus-visible:bg-sunken/60"
               >
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-gray-900">{job.title}</span>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-ink">{job.title}</span>
                     <JobStatusBadge status={job.status} />
                   </div>
-                  <p className="mt-1 line-clamp-1 text-sm text-gray-500">{job.description}</p>
+                  <p className="mt-1 line-clamp-1 text-sm text-ink-muted">{job.description}</p>
                 </div>
-                <span className="shrink-0 text-xs text-gray-400">
+                <time dateTime={job.created_at} className="shrink-0 text-xs text-ink-subtle">
                   {new Date(job.created_at).toLocaleDateString()}
-                </span>
+                </time>
               </Link>
             </li>
           ))}

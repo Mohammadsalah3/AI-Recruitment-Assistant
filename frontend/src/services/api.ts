@@ -29,6 +29,23 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
+// Called when an authenticated request is rejected with 401 (expired or revoked session).
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+function handleUnauthorized(response: Response, sentToken: boolean): void {
+  if (response.status === 401 && sentToken) unauthorizedHandler?.();
+}
+
+/** Turn anything thrown into a message fit to show the user. */
+export function errorMessage(err: unknown, fallback = "Something went wrong. Please try again."): string {
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
+
 export class ApiError extends Error {
   status: number;
 
@@ -72,6 +89,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   });
 
   if (!response.ok) {
+    handleUnauthorized(response, Boolean(token));
     throw new ApiError(response.status, await extractErrorMessage(response));
   }
 
@@ -188,6 +206,7 @@ async function downloadFile(path: string, fallbackFilename: string): Promise<voi
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
   if (!response.ok) {
+    handleUnauthorized(response, Boolean(token));
     throw new ApiError(response.status, await extractErrorMessage(response));
   }
   const blob = await response.blob();

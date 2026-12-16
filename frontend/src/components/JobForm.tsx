@@ -1,5 +1,6 @@
 "use client";
 
+import { Field, Input, Select, Textarea } from "@/components/ui/Field";
 import type { WorkType } from "@/types/job";
 
 export interface JobFormValue {
@@ -42,48 +43,37 @@ interface JobFormProps {
 }
 
 function TextField({
-  id,
   label,
   value,
   onChange,
   disabled,
   placeholder,
+  error,
 }: {
-  id: string;
   label: string;
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;
   placeholder?: string;
+  error?: string | null;
 }) {
   return (
-    <div>
-      <label htmlFor={id} className="mb-1.5 block text-sm font-medium text-gray-700">
-        {label}
-      </label>
-      <input
-        id={id}
-        type="text"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        disabled={disabled}
-        placeholder={placeholder}
-        className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:bg-gray-50"
-      />
-    </div>
+    <Field label={label} error={error}>
+      {(control) => (
+        <Input {...control} value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled} placeholder={placeholder} />
+      )}
+    </Field>
   );
 }
 
 function ListField({
-  id,
   label,
   hint,
   value,
   onChange,
   disabled,
-  rows = 3,
+  rows = 4,
 }: {
-  id: string;
   label: string;
   hint?: string;
   value: string[];
@@ -92,24 +82,34 @@ function ListField({
   rows?: number;
 }) {
   return (
-    <div>
-      <label htmlFor={id} className="mb-1.5 block text-sm font-medium text-gray-700">
-        {label}
-      </label>
-      {hint && <p className="mb-1.5 text-xs text-gray-400">{hint}</p>}
-      <textarea
-        id={id}
-        value={value.join("\n")}
-        onChange={(e) => onChange(linesToList(e.target.value))}
-        disabled={disabled}
-        rows={rows}
-        className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:bg-gray-50"
-      />
-    </div>
+    <Field label={label} hint={hint}>
+      {(control) => (
+        <Textarea
+          {...control}
+          value={value.join("\n")}
+          onChange={(e) => onChange(linesToList(e.target.value))}
+          disabled={disabled}
+          rows={rows}
+        />
+      )}
+    </Field>
   );
 }
 
-export default function JobForm({ value, onChange, disabled }: JobFormProps) {
+export interface JobFormErrors {
+  title?: string | null;
+  description?: string | null;
+}
+
+export function validateJobForm(form: JobFormValue): JobFormErrors | null {
+  const errors: JobFormErrors = {
+    title: form.title.trim() ? null : "Enter a job title.",
+    description: form.description.trim() ? null : "Enter a description.",
+  };
+  return errors.title || errors.description ? errors : null;
+}
+
+export default function JobForm({ value, onChange, disabled, errors }: JobFormProps & { errors?: JobFormErrors }) {
   function set<K extends keyof JobFormValue>(key: K, next: JobFormValue[K]) {
     onChange({ ...value, [key]: next });
   }
@@ -117,33 +117,30 @@ export default function JobForm({ value, onChange, disabled }: JobFormProps) {
   return (
     <div className="space-y-5">
       <TextField
-        id="job-title"
-        label="Job Title"
+        label="Job title"
         value={value.title}
         onChange={(v) => set("title", v)}
         disabled={disabled}
-        placeholder="e.g. Backend Developer"
+        placeholder="e.g. Backend developer"
+        error={errors?.title}
       />
 
-      <div>
-        <label htmlFor="job-description" className="mb-1.5 block text-sm font-medium text-gray-700">
-          Job Description
-        </label>
-        <textarea
-          id="job-description"
-          value={value.description}
-          onChange={(e) => set("description", e.target.value)}
-          disabled={disabled}
-          rows={8}
-          placeholder="Describe the role, team, and mission..."
-          className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:bg-gray-50"
-        />
-      </div>
+      <Field label="Description" error={errors?.description}>
+        {(control) => (
+          <Textarea
+            {...control}
+            value={value.description}
+            onChange={(e) => set("description", e.target.value)}
+            disabled={disabled}
+            rows={8}
+            placeholder="What the role is, the team, and what success looks like."
+          />
+        )}
+      </Field>
 
       <ListField
-        id="job-responsibilities"
         label="Responsibilities"
-        hint="One responsibility per line"
+        hint="One per line."
         value={value.responsibilities}
         onChange={(v) => set("responsibilities", v)}
         disabled={disabled}
@@ -151,17 +148,15 @@ export default function JobForm({ value, onChange, disabled }: JobFormProps) {
 
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
         <ListField
-          id="job-required-skills"
-          label="Required Skills"
-          hint="One skill per line"
+          label="Required skills"
+          hint="One per line. Screening checks candidates against these."
           value={value.required_skills}
           onChange={(v) => set("required_skills", v)}
           disabled={disabled}
         />
         <ListField
-          id="job-preferred-skills"
-          label="Preferred Skills"
-          hint="One skill per line"
+          label="Preferred skills"
+          hint="One per line. Count for half as much as required skills."
           value={value.preferred_skills}
           onChange={(v) => set("preferred_skills", v)}
           disabled={disabled}
@@ -170,16 +165,14 @@ export default function JobForm({ value, onChange, disabled }: JobFormProps) {
 
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
         <TextField
-          id="job-required-experience"
-          label="Required Experience"
+          label="Required experience"
           value={value.required_experience}
           onChange={(v) => set("required_experience", v)}
           disabled={disabled}
-          placeholder="e.g. 2+ years"
+          placeholder="e.g. 3 years"
         />
         <TextField
-          id="job-education"
-          label="Education Requirement"
+          label="Education"
           value={value.education_requirement}
           onChange={(v) => set("education_requirement", v)}
           disabled={disabled}
@@ -189,36 +182,32 @@ export default function JobForm({ value, onChange, disabled }: JobFormProps) {
 
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
         <TextField
-          id="job-location"
           label="Location"
           value={value.location}
           onChange={(v) => set("location", v)}
           disabled={disabled}
-          placeholder="e.g. New York, NY"
+          placeholder="e.g. Amman, Jordan"
         />
-        <div>
-          <label htmlFor="job-work-type" className="mb-1.5 block text-sm font-medium text-gray-700">
-            Work Type
-          </label>
-          <select
-            id="job-work-type"
-            value={value.work_type}
-            onChange={(e) => set("work_type", e.target.value as JobFormValue["work_type"])}
-            disabled={disabled}
-            className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:bg-gray-50"
-          >
-            <option value="">Not specified</option>
-            <option value="remote">Remote</option>
-            <option value="hybrid">Hybrid</option>
-            <option value="onsite">Onsite</option>
-          </select>
-        </div>
+        <Field label="Work type">
+          {(control) => (
+            <Select
+              {...control}
+              value={value.work_type}
+              onChange={(e) => set("work_type", e.target.value as JobFormValue["work_type"])}
+              disabled={disabled}
+            >
+              <option value="">Not specified</option>
+              <option value="remote">Remote</option>
+              <option value="hybrid">Hybrid</option>
+              <option value="onsite">On-site</option>
+            </Select>
+          )}
+        </Field>
       </div>
 
       <ListField
-        id="job-screening-questions"
-        label="Initial Screening Questions"
-        hint="One question per line"
+        label="Screening questions"
+        hint="One per line. Questions you plan to ask every applicant."
         value={value.screening_questions}
         onChange={(v) => set("screening_questions", v)}
         disabled={disabled}

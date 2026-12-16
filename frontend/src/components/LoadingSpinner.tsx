@@ -1,8 +1,8 @@
-export default function LoadingSpinner({ label }: { label?: string }) {
+export default function LoadingSpinner({ label = "Loading…" }: { label?: string }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-3 py-12 text-gray-500">
-      <div className="h-8 w-8 animate-spin rounded-full border-2 border-gray-200 border-t-indigo-600" />
-      {label && <p className="text-sm">{label}</p>}
+    <div role="status" className="flex items-center justify-center gap-3 py-12 text-sm text-ink-muted">
+      <span aria-hidden="true" className="h-5 w-5 animate-spin rounded-full border-2 border-line border-t-primary" />
+      {label}
     </div>
   );
 }
