@@ -1,3 +1,4 @@
+import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -34,3 +35,15 @@ async def client(db_session):
     async with AsyncClient(transport=transport, base_url="http://test/api/v1") as ac:
         yield ac
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def _rate_limits_off_by_default(monkeypatch):
+    # Every test client shares one IP, so rate limits would make unrelated tests flaky. Tests that
+    # exercise limiting turn them back on explicitly.
+    from app.api.rate_limit import limiter
+
+    monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", False)
+    limiter.reset()
+    yield
+    limiter.reset()

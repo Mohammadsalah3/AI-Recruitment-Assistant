@@ -1,6 +1,11 @@
 from functools import lru_cache
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_SECRET_KEY = "dev-secret-key-change-in-production"
+_LOCAL_ENVIRONMENTS = {"development", "dev", "local", "test"}
+_MIN_SECRET_KEY_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -20,9 +25,26 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: str = ""
     OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
 
-    SECRET_KEY: str = "dev-secret-key-change-in-production"
+    SECRET_KEY: str = DEFAULT_SECRET_KEY
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
+
+    # Simple per-process rate limits (see app/api/rate_limit.py).
+    RATE_LIMIT_ENABLED: bool = True
+
+    @model_validator(mode="after")
+    def _require_real_secret_outside_local(self) -> "Settings":
+        # Anyone who knows the default key can forge a token for any user, so refuse to start
+        # anywhere but a local environment without a real one.
+        if self.ENVIRONMENT.lower() not in _LOCAL_ENVIRONMENTS and (
+            self.SECRET_KEY == DEFAULT_SECRET_KEY or len(self.SECRET_KEY) < _MIN_SECRET_KEY_LENGTH
+        ):
+            raise ValueError(
+                f"SECRET_KEY must be set to a random value of at least {_MIN_SECRET_KEY_LENGTH} characters "
+                f"when ENVIRONMENT={self.ENVIRONMENT!r}. Generate one with: "
+                "python -c \"import secrets; print(secrets.token_urlsafe(48))\""
+            )
+        return self
 
 
 @lru_cache

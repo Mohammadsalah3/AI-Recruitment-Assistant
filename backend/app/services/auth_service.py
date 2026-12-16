@@ -1,4 +1,5 @@
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import hash_password, verify_password
@@ -26,7 +27,12 @@ async def create_user(db: AsyncSession, *, email: str, password: str, full_name:
 
     user = User(email=email, hashed_password=hash_password(password), full_name=full_name, role=role)
     db.add(user)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        # Two concurrent registrations can both pass the check above; the unique index decides.
+        await db.rollback()
+        raise EmailAlreadyRegisteredError(f"An account with email {email} already exists.") from exc
     await db.refresh(user)
     return user
 

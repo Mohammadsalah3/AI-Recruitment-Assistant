@@ -57,7 +57,13 @@ _CANDIDATE_EXTRACTION_TOOL = {
             "name": {"type": "string"},
             "email": {"type": "string"},
             "current_title": {"type": "string"},
-            "years_of_experience": {"type": "string"},
+            "years_of_experience": {
+                "type": "string",
+                "description": (
+                    "Total years of professional experience as a single number, e.g. '6' or '2.5'. "
+                    "Compute it from the work history; do not return date ranges."
+                ),
+            },
             "skills": {"type": "array", "items": {"type": "string"}},
             "education": {"type": "array", "items": {"type": "string"}},
             "certifications": {"type": "array", "items": {"type": "string"}},

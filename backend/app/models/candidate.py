@@ -25,6 +25,12 @@ class Candidate(Base):
     user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=True, unique=True, index=True
     )
+    # Set on rows created by an HR user's bulk CV upload. The legacy matching pipeline only ever
+    # considers candidates uploaded by the HR user who owns the job, so one HR user's uploads (and
+    # candidates' self-service profiles) are never visible to another.
+    uploaded_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     resume_file: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     resume_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     resume_content_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
