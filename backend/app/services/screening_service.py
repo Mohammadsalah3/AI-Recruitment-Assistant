@@ -1,11 +1,14 @@
+import asyncio
 import hashlib
 import logging
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
+from app.core.config import settings
 from app.models.application import Application
 from app.models.candidate import Candidate
 from app.models.job import Job
@@ -27,6 +30,10 @@ class NoApplicantsError(Exception):
 
 class InvalidTopKError(Exception):
     """Raised when the requested top_k exceeds the number of applicants."""
+
+
+class ScreeningInProgressError(Exception):
+    """Raised when a job already has a queued or running screening run."""
 
 
 class ScreeningRunNotFoundError(Exception):
@@ -85,19 +92,226 @@ async def _ensure_embeddings(db: AsyncSession, job: Job, candidates: list[Candid
     return "embedding"
 
 
-async def run_screening(db: AsyncSession, job_id: int, hr_id: int, top_k: int) -> ScreeningRun:
+@dataclass(frozen=True)
+class _ScoredApplication:
+    application_id: int
+    candidate_id: int
+    profile: dict
+    semantic: float
+    skill: dict
+    experience: dict
+    overall: float
+
+
+@dataclass(frozen=True)
+class _AiOutcome:
+    status: ScreeningAiStatus
+    error: str | None = None
+    analysis: dict | None = None
+    questions: list[str] | None = None
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _scoring_weights() -> dict:
+    return {
+        "semantic": scoring.SEMANTIC_WEIGHT,
+        "skills": scoring.SKILL_WEIGHT,
+        "experience": scoring.EXPERIENCE_WEIGHT,
+    }
+
+
+async def enqueue_screening(db: AsyncSession, job_id: int, hr_id: int, top_k: int) -> ScreeningRun:
+    """Validate the request and queue a run; the worker (app/worker.py) does the actual screening."""
     try:
         applications = await application_service.list_applications_for_job(db, job_id, hr_id)
     except ApplicationNotFoundError as exc:
         raise ScreeningJobNotFoundError(str(exc)) from exc
-
-    job = await _get_owned_job(db, job_id, hr_id)
 
     if not applications:
         raise NoApplicantsError("This job has no applicants to screen yet.")
     if top_k > len(applications):
         raise InvalidTopKError(f"Top K ({top_k}) cannot exceed the number of applicants ({len(applications)}).")
 
+    in_progress = await db.scalar(
+        select(ScreeningRun.id).where(
+            ScreeningRun.job_id == job_id,
+            ScreeningRun.status.in_([ScreeningRunStatus.QUEUED, ScreeningRunStatus.RUNNING]),
+        )
+    )
+    if in_progress is not None:
+        raise ScreeningInProgressError("A screening run for this job is already in progress.")
+
+    run = ScreeningRun(
+        job_id=job_id,
+        hr_id=hr_id,
+        top_k=top_k,
+        applicant_count=len(applications),
+        status=ScreeningRunStatus.QUEUED,
+        scoring_weights=_scoring_weights(),
+    )
+    db.add(run)
+    await db.commit()
+    return await get_run(db, job_id, hr_id, run.id)
+
+
+async def claim_next_run(db: AsyncSession) -> int | None:
+    """Atomically take the oldest queued run. SKIP LOCKED lets several workers poll safely."""
+    run_id = await db.scalar(
+        select(ScreeningRun.id)
+        .where(ScreeningRun.status == ScreeningRunStatus.QUEUED)
+        .order_by(ScreeningRun.created_at, ScreeningRun.id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    )
+    if run_id is None:
+        await db.rollback()
+        return None
+
+    now = _now()
+    await db.execute(
+        update(ScreeningRun)
+        .where(ScreeningRun.id == run_id)
+        .values(
+            status=ScreeningRunStatus.RUNNING,
+            started_at=now,
+            heartbeat_at=now,
+            progress_done=0,
+            attempts=ScreeningRun.attempts + 1,
+        )
+    )
+    await db.commit()
+    return run_id
+
+
+async def requeue_stale_runs(db: AsyncSession) -> int:
+    """Recover runs whose worker died (no heartbeat for SCREENING_STALE_AFTER_SECONDS): queue them
+    again, or fail them once they have used up SCREENING_MAX_ATTEMPTS."""
+    cutoff = _now() - timedelta(seconds=settings.SCREENING_STALE_AFTER_SECONDS)
+    stale = list(
+        (
+            await db.scalars(
+                select(ScreeningRun)
+                .where(ScreeningRun.status == ScreeningRunStatus.RUNNING, ScreeningRun.heartbeat_at < cutoff)
+                .with_for_update(skip_locked=True)
+            )
+        ).all()
+    )
+    for run in stale:
+        await db.execute(delete(ScreeningResult).where(ScreeningResult.screening_run_id == run.id))
+        run.progress_done = 0
+        if run.attempts >= settings.SCREENING_MAX_ATTEMPTS:
+            run.status = ScreeningRunStatus.FAILED
+            run.error_message = "Screening stopped responding repeatedly and was abandoned. Please run it again."
+            run.completed_at = _now()
+            logger.error("Screening run %s failed after %s attempts", run.id, run.attempts)
+        else:
+            run.status = ScreeningRunStatus.QUEUED
+            logger.warning("Re-queued stale screening run %s (attempt %s)", run.id, run.attempts)
+    await db.commit()
+    return len(stale)
+
+
+async def requeue_run(db: AsyncSession, run_id: int) -> None:
+    """Put a run that was interrupted on purpose (worker shutdown) back in the queue."""
+    await db.rollback()
+    await db.execute(delete(ScreeningResult).where(ScreeningResult.screening_run_id == run_id))
+    await db.execute(
+        update(ScreeningRun)
+        .where(ScreeningRun.id == run_id, ScreeningRun.status == ScreeningRunStatus.RUNNING)
+        .values(status=ScreeningRunStatus.QUEUED, progress_done=0, attempts=ScreeningRun.attempts - 1)
+    )
+    await db.commit()
+
+
+async def process_run(db: AsyncSession, run_id: int) -> None:
+    """Screen a claimed run to completion. Never raises for an ordinary failure: the run is marked
+    FAILED with a user-safe message instead, so it can't be left RUNNING forever."""
+    try:
+        await _execute_run(db, run_id)
+    except asyncio.CancelledError:
+        await asyncio.shield(requeue_run(db, run_id))
+        raise
+    except _RunFailed as exc:
+        await _fail_run(db, run_id, str(exc))
+    except Exception:
+        logger.exception("Screening run %s failed unexpectedly", run_id)
+        await _fail_run(db, run_id, "Screening failed unexpectedly. Please try again.")
+
+
+class _RunFailed(Exception):
+    """A run can't proceed for a reason worth showing the HR user."""
+
+
+async def _fail_run(db: AsyncSession, run_id: int, message: str) -> None:
+    await db.rollback()
+    await db.execute(
+        update(ScreeningRun)
+        .where(ScreeningRun.id == run_id)
+        .values(status=ScreeningRunStatus.FAILED, error_message=message[:1000], completed_at=_now())
+    )
+    await db.commit()
+
+
+async def _execute_run(db: AsyncSession, run_id: int) -> None:
+    run = await db.get(ScreeningRun, run_id)
+    if run is None or run.status != ScreeningRunStatus.RUNNING:
+        logger.warning("Screening run %s is not claimable (missing or not running); skipping", run_id)
+        return
+    job = await db.get(Job, run.job_id)
+    if job is None:
+        raise _RunFailed("The job for this screening run no longer exists.")
+
+    # Applicants as of processing time (top_k was validated at enqueue, and the count only grows).
+    applications = list(
+        (
+            await db.scalars(
+                select(Application).options(joinedload(Application.candidate)).where(Application.job_id == job.id)
+            )
+        ).all()
+    )
+    if not applications:
+        raise _RunFailed("This job has no applicants to screen.")
+
+    scored = await _score_applications(db, job, applications)
+    top = scored[: min(run.top_k, len(scored))]
+
+    # A previous attempt may have written some results before its worker died.
+    await db.execute(delete(ScreeningResult).where(ScreeningResult.screening_run_id == run.id))
+    run.applicant_count = len(applications)
+    run.progress_done = 0
+    run.heartbeat_at = _now()
+    await db.commit()
+
+    job_requirements = job.extracted_requirements or {}
+    semaphore = asyncio.Semaphore(settings.SCREENING_AI_CONCURRENCY)
+
+    async def analyze(rank: int, item: _ScoredApplication) -> tuple[int, _ScoredApplication, _AiOutcome]:
+        # Network only; database writes happen one at a time in the loop below.
+        async with semaphore:
+            return rank, item, await _generate_ai_outcome(job_requirements, item)
+
+    tasks = [asyncio.create_task(analyze(rank, item)) for rank, item in enumerate(top, start=1)]
+    try:
+        for next_done in asyncio.as_completed(tasks):
+            rank, item, outcome = await next_done
+            db.add(_build_result(run.id, rank, item, outcome))
+            run.progress_done += 1
+            run.heartbeat_at = _now()
+            await db.commit()
+    finally:
+        for task in tasks:
+            task.cancel()
+
+    run.status = ScreeningRunStatus.COMPLETED
+    run.completed_at = _now()
+    await db.commit()
+    logger.info("Screening run %s completed: %s results from %s applicants", run.id, len(top), len(applications))
+
+
+async def _score_applications(db: AsyncSession, job: Job, applications: list[Application]) -> list[_ScoredApplication]:
     candidates = [app.candidate for app in applications]
     semantic_method = await _ensure_embeddings(db, job, candidates)
 
@@ -105,118 +319,104 @@ async def run_screening(db: AsyncSession, job_id: int, hr_id: int, top_k: int) -
     required_skills = req.get("required_skills", [])
     preferred_skills = req.get("preferred_skills", [])
     minimum_experience = req.get("minimum_experience", "")
-
     job_text = scoring.job_embedding_text(job)
-    scored: list[tuple[Application, float, dict, dict, float]] = []
+
+    scored: list[_ScoredApplication] = []
     for application in applications:
         candidate = application.candidate
         data = candidate.extracted_data or {}
 
         if semantic_method == "embedding" and job.requirements_embedding and candidate.profile_embedding:
-            semantic_score = scoring.cosine_similarity(job.requirements_embedding, candidate.profile_embedding)
+            semantic = scoring.cosine_similarity(job.requirements_embedding, candidate.profile_embedding)
         else:
-            candidate_text = scoring.candidate_embedding_text(candidate)
-            semantic_score = scoring.token_overlap_similarity(job_text, candidate_text)
-        semantic_clamped = max(0.0, min(1.0, semantic_score))
+            semantic = scoring.token_overlap_similarity(job_text, scoring.candidate_embedding_text(candidate))
+        semantic = max(0.0, min(1.0, semantic))
 
-        skill_result = scoring.skill_score(required_skills, preferred_skills, data.get("skills", []))
-        experience_result = scoring.experience_score(minimum_experience, data.get("years_of_experience", ""))
-
+        skill = scoring.skill_score(required_skills, preferred_skills, data.get("skills", []))
+        experience = scoring.experience_score(minimum_experience, data.get("years_of_experience", ""))
         overall = (
-            scoring.SEMANTIC_WEIGHT * semantic_clamped
-            + scoring.SKILL_WEIGHT * skill_result["score"]
-            + scoring.EXPERIENCE_WEIGHT * experience_result["score"]
+            scoring.SEMANTIC_WEIGHT * semantic
+            + scoring.SKILL_WEIGHT * skill["score"]
+            + scoring.EXPERIENCE_WEIGHT * experience["score"]
         ) * 100
 
-        scored.append((application, semantic_clamped, skill_result, experience_result, overall))
-
-    scored.sort(key=lambda item: item[4], reverse=True)
-    top_scored = scored[:top_k]
-
-    run = ScreeningRun(
-        job_id=job.id,
-        hr_id=hr_id,
-        top_k=top_k,
-        applicant_count=len(applications),
-        status=ScreeningRunStatus.RUNNING,
-        scoring_weights={
-            "semantic": scoring.SEMANTIC_WEIGHT,
-            "skills": scoring.SKILL_WEIGHT,
-            "experience": scoring.EXPERIENCE_WEIGHT,
-        },
-    )
-    db.add(run)
-    await db.commit()
-    await db.refresh(run)
-
-    for rank, (application, semantic_score, skill_result, experience_result, overall) in enumerate(top_scored, start=1):
-        candidate = application.candidate
-        data = candidate.extracted_data or {}
-
-        skill_analysis = {
-            "matched_required_skills": skill_result["matched_required_skills"],
-            "missing_required_skills": skill_result["missing_required_skills"],
-            "matched_preferred_skills": skill_result["matched_preferred_skills"],
-            "additional_skills": scoring.additional_skills(
-                data.get("skills", []), skill_result["matched_required_skills"], skill_result["matched_preferred_skills"]
-            ),
-        }
-        experience_analysis = {
-            "required_years": experience_result.get("required_years"),
-            "candidate_years": experience_result.get("candidate_years"),
-            "note": experience_result.get("note"),
-        }
-
-        ai_status = ScreeningAiStatus.SUCCESS
-        ai_error: str | None = None
-        ai_analysis: dict | None = None
-        interview_questions: list[str] | None = None
-        try:
-            analysis = await llm_service.generate_screening_analysis(
-                job_requirements=job.extracted_requirements or {},
-                candidate_profile=data,
-                skill_analysis=skill_analysis,
-                experience_analysis=experience_analysis,
-                overall_score=round(overall, 2),
-            )
-            questions = await llm_service.generate_interview_questions(
-                job_requirements=job.extracted_requirements or {},
-                candidate_profile=data,
-                analysis=analysis,
-            )
-            ai_analysis = analysis.model_dump()
-            interview_questions = questions.questions
-        except LLMExtractionError as exc:
-            logger.error(
-                "Screening AI analysis failed for application %s (run %s): %s", application.id, run.id, exc
-            )
-            ai_status = ScreeningAiStatus.FAILED
-            ai_error = str(exc)
-
-        db.add(
-            ScreeningResult(
-                screening_run_id=run.id,
+        scored.append(
+            _ScoredApplication(
                 application_id=application.id,
                 candidate_id=candidate.id,
-                rank=rank,
-                semantic_score=round(semantic_score * 100, 2),
-                skill_score=round(skill_result["score"] * 100, 2),
-                experience_score=round(experience_result["score"] * 100, 2),
-                overall_score=round(overall, 2),
-                skill_analysis=skill_analysis,
-                experience_analysis=experience_analysis,
-                ai_status=ai_status,
-                ai_error=ai_error,
-                ai_analysis=ai_analysis,
-                interview_questions=interview_questions,
+                profile=dict(data),
+                semantic=semantic,
+                skill=skill,
+                experience=experience,
+                overall=overall,
             )
         )
 
-    run.status = ScreeningRunStatus.COMPLETED
-    run.completed_at = datetime.now(UTC)
-    await db.commit()
+    # Ties break on application id so reruns over the same data rank identically.
+    scored.sort(key=lambda item: (-item.overall, item.application_id))
+    return scored
 
-    return await get_run(db, job_id, hr_id, run.id)
+
+def _skill_analysis(item: _ScoredApplication) -> dict:
+    return {
+        "matched_required_skills": item.skill["matched_required_skills"],
+        "missing_required_skills": item.skill["missing_required_skills"],
+        "matched_preferred_skills": item.skill["matched_preferred_skills"],
+        "additional_skills": scoring.additional_skills(
+            item.profile.get("skills", []),
+            item.skill["matched_required_skills"],
+            item.skill["matched_preferred_skills"],
+        ),
+    }
+
+
+def _experience_analysis(item: _ScoredApplication) -> dict:
+    return {
+        "required_years": item.experience.get("required_years"),
+        "candidate_years": item.experience.get("candidate_years"),
+        "note": item.experience.get("note"),
+    }
+
+
+async def _generate_ai_outcome(job_requirements: dict, item: _ScoredApplication) -> _AiOutcome:
+    try:
+        analysis = await llm_service.generate_screening_analysis(
+            job_requirements=job_requirements,
+            candidate_profile=item.profile,
+            skill_analysis=_skill_analysis(item),
+            experience_analysis=_experience_analysis(item),
+            overall_score=round(item.overall, 2),
+        )
+        questions = await llm_service.generate_interview_questions(
+            job_requirements=job_requirements,
+            candidate_profile=item.profile,
+            analysis=analysis,
+        )
+    except LLMExtractionError as exc:
+        logger.error("Screening AI analysis failed for application %s: %s", item.application_id, exc)
+        return _AiOutcome(status=ScreeningAiStatus.FAILED, error=str(exc))
+    return _AiOutcome(
+        status=ScreeningAiStatus.SUCCESS, analysis=analysis.model_dump(), questions=questions.questions
+    )
+
+
+def _build_result(run_id: int, rank: int, item: _ScoredApplication, outcome: _AiOutcome) -> ScreeningResult:
+    return ScreeningResult(
+        screening_run_id=run_id,
+        application_id=item.application_id,
+        candidate_id=item.candidate_id,
+        rank=rank,
+        semantic_score=round(item.semantic * 100, 2),
+        skill_score=round(item.skill["score"] * 100, 2),
+        experience_score=round(item.experience["score"] * 100, 2),
+        overall_score=round(item.overall, 2),
+        skill_analysis=_skill_analysis(item),
+        experience_analysis=_experience_analysis(item),
+        ai_status=outcome.status,
+        ai_error=outcome.error,
+        ai_analysis=outcome.analysis,
+        interview_questions=outcome.questions,
+    )
 
 
 async def list_runs(db: AsyncSession, job_id: int, hr_id: int) -> list[ScreeningRun]:

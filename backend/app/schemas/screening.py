@@ -64,8 +64,12 @@ class ScreeningRunResponse(BaseModel):
     top_k: int
     applicant_count: int
     status: str
+    # Results written so far out of min(top_k, applicant_count); lets the UI show progress.
+    progress_done: int = 0
+    error_message: str | None = None
     scoring_weights: dict
     created_at: datetime
+    started_at: datetime | None = None
     completed_at: datetime | None = None
     results: list[ScreeningResultResponse] = Field(default_factory=list)
 
@@ -78,7 +82,10 @@ class ScreeningRunSummaryResponse(BaseModel):
     top_k: int
     applicant_count: int
     status: str
+    progress_done: int = 0
+    error_message: str | None = None
     created_at: datetime
+    started_at: datetime | None = None
     completed_at: datetime | None = None
 
     model_config = {"from_attributes": True}

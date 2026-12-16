@@ -19,6 +19,7 @@ from app.services import screening_service
 from app.services.screening_service import (
     InvalidTopKError,
     NoApplicantsError,
+    ScreeningInProgressError,
     ScreeningJobNotFoundError,
     ScreeningRunNotFoundError,
 )
@@ -53,8 +54,11 @@ def _to_run_response(run: ScreeningRun) -> ScreeningRunResponse:
         top_k=run.top_k,
         applicant_count=run.applicant_count,
         status=run.status.value,
+        progress_done=run.progress_done,
+        error_message=run.error_message,
         scoring_weights=run.scoring_weights or {},
         created_at=run.created_at,
+        started_at=run.started_at,
         completed_at=run.completed_at,
         results=[_to_result_response(r) for r in run.results],
     )
@@ -67,7 +71,10 @@ def _to_summary_response(run: ScreeningRun) -> ScreeningRunSummaryResponse:
         top_k=run.top_k,
         applicant_count=run.applicant_count,
         status=run.status.value,
+        progress_done=run.progress_done,
+        error_message=run.error_message,
         created_at=run.created_at,
+        started_at=run.started_at,
         completed_at=run.completed_at,
     )
 
@@ -84,14 +91,18 @@ async def run_screening(
     current_user: User = Depends(get_current_hr_user),
     db: AsyncSession = Depends(get_db),
 ) -> ScreeningRunResponse:
+    """Queue a screening run. It is processed by the background worker: poll
+    GET /jobs/{job_id}/screening-runs/{run_id} until status is "completed" or "failed"."""
     try:
-        run = await screening_service.run_screening(db, job_id, current_user.id, payload.top_k)
+        run = await screening_service.enqueue_screening(db, job_id, current_user.id, payload.top_k)
     except ScreeningJobNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except NoApplicantsError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except InvalidTopKError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except ScreeningInProgressError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return _to_run_response(run)
 
 

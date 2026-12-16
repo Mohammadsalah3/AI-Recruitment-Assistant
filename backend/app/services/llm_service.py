@@ -282,6 +282,9 @@ def _log_usage(context: str, response: anthropic.types.Message) -> None:
     )
 
 
+_NOT_CONFIGURED_MESSAGE = "AI analysis is not configured on this server (missing ANTHROPIC_API_KEY)."
+
+
 class LLMExtractionError(Exception):
     """Raised when the LLM fails to produce a valid structured extraction."""
 
@@ -448,6 +451,8 @@ class LLMService:
         )
 
     async def answer_chat_question(self, context: str, question: str) -> str:
+        if not settings.ANTHROPIC_API_KEY:
+            raise ChatError(_NOT_CONFIGURED_MESSAGE)
         try:
             response = await self._client.messages.create(
                 model=settings.ANTHROPIC_MODEL,
@@ -503,6 +508,8 @@ class LLMService:
         max_tokens: int = 1024,
         max_attempts: int = 2,
     ) -> ModelT:
+        if not settings.ANTHROPIC_API_KEY:
+            raise LLMExtractionError(_NOT_CONFIGURED_MESSAGE)
         last_error: Exception | None = None
 
         for attempt in range(1, max_attempts + 1):

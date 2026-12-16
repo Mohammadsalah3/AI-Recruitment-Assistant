@@ -27,6 +27,12 @@ class Settings(BaseSettings):
     LLM_TIMEOUT_SECONDS: float = 60.0
     LLM_MAX_RETRIES: int = 2
 
+    # Background screening worker (app/worker.py).
+    SCREENING_AI_CONCURRENCY: int = 4
+    SCREENING_STALE_AFTER_SECONDS: int = 15 * 60
+    SCREENING_MAX_ATTEMPTS: int = 3
+    WORKER_POLL_SECONDS: float = 2.0
+
     OPENAI_API_KEY: str = ""
     OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
 

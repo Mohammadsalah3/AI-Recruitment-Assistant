@@ -1,6 +1,6 @@
 import type { RecommendationLevel } from "./candidate";
 
-export type ScreeningRunStatus = "running" | "completed" | "failed";
+export type ScreeningRunStatus = "queued" | "running" | "completed" | "failed";
 export type ScreeningAiStatus = "success" | "failed";
 
 export interface SkillAnalysis {
@@ -50,8 +50,12 @@ export interface ScreeningRun {
   top_k: number;
   applicant_count: number;
   status: ScreeningRunStatus;
+  /** Results written so far, out of min(top_k, applicant_count). */
+  progress_done: number;
+  error_message: string | null;
   scoring_weights: Record<string, number>;
   created_at: string;
+  started_at: string | null;
   completed_at: string | null;
   results: ScreeningResult[];
 }
@@ -62,8 +66,15 @@ export interface ScreeningRunSummary {
   top_k: number;
   applicant_count: number;
   status: ScreeningRunStatus;
+  progress_done: number;
+  error_message: string | null;
   created_at: string;
+  started_at: string | null;
   completed_at: string | null;
+}
+
+export function isScreeningRunActive(run: Pick<ScreeningRun, "status">): boolean {
+  return run.status === "queued" || run.status === "running";
 }
 
 export interface RunScreeningRequest {

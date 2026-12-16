@@ -2,7 +2,7 @@ import enum
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import JSON, DateTime, Enum, Float, ForeignKey, Integer, String, UniqueConstraint, func
+from sqlalchemy import JSON, DateTime, Enum, Float, ForeignKey, Index, Integer, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.session import Base
@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
 
 class ScreeningRunStatus(str, enum.Enum):
+    QUEUED = "queued"
     RUNNING = "running"
     COMPLETED = "completed"
     FAILED = "failed"
@@ -27,6 +28,8 @@ class ScreeningAiStatus(str, enum.Enum):
 
 class ScreeningRun(Base):
     __tablename__ = "screening_runs"
+    # The worker claims the oldest queued run; this index keeps that lookup cheap.
+    __table_args__ = (Index("ix_screening_runs_status_created_at", "status", "created_at"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -35,8 +38,14 @@ class ScreeningRun(Base):
     top_k: Mapped[int] = mapped_column(Integer, nullable=False)
     applicant_count: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[ScreeningRunStatus] = mapped_column(
-        Enum(ScreeningRunStatus, name="screening_run_status"), nullable=False, default=ScreeningRunStatus.RUNNING
+        Enum(ScreeningRunStatus, name="screening_run_status"), nullable=False, default=ScreeningRunStatus.QUEUED
     )
+    # Worker bookkeeping: progress for the UI, a heartbeat so a crashed worker's run can be picked
+    # up again, and an attempt counter so a run that keeps crashing eventually fails instead.
+    progress_done: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Snapshot of the scoring weights used for this run (semantic/skill/experience), so historical
     # runs remain interpretable even if the weights are tuned later.
     scoring_weights: Mapped[dict | None] = mapped_column(JSON, nullable=True)

@@ -34,6 +34,23 @@ def _response(*, stop_reason="tool_use", tool_input=None):
     )
 
 
+@pytest.fixture(autouse=True)
+def _pretend_key_is_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", "test-key")
+
+
+async def test_missing_api_key_is_reported_clearly(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", "")
+    service, stub = _service_with([])
+    with pytest.raises(LLMExtractionError, match="not configured"):
+        await service.extract_candidate_data("text")
+    assert stub.calls == []
+
+
 def _service_with(responses) -> tuple[LLMService, _StubMessages]:
     service = LLMService()
     stub = _StubMessages(responses)

@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.user import UserRole
 from app.schemas.candidate import CandidateExtracted
 from app.schemas.screening import InterviewQuestions, ScreeningAnalysis
-from app.services import candidate_service
+from app.services import candidate_service, screening_service
 from app.services.auth_service import create_user
 from app.services.llm_service import LLMExtractionError, llm_service
 
@@ -85,6 +85,35 @@ async def _apply(
     return response.json()["id"], token
 
 
+class _ScreenOutcome:
+    """The POST's status code with the run as it stands after the worker drained the queue."""
+
+    def __init__(self, status_code: int, body: dict) -> None:
+        self.status_code = status_code
+        self._body = body
+        self.text = str(body)
+
+    def json(self) -> dict:
+        return self._body
+
+
+async def _process_queue(db_session: AsyncSession) -> None:
+    """Do what app/worker.py does, inline: claim and process every queued run."""
+    while (run_id := await screening_service.claim_next_run(db_session)) is not None:
+        await screening_service.process_run(db_session, run_id)
+
+
+async def _screen(client: AsyncClient, db_session: AsyncSession, job_id: int, top_k: int, token: str):
+    created = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": top_k}, headers=_auth(token))
+    if created.status_code != 201:
+        return created
+    assert created.json()["status"] == "queued", created.text
+    await _process_queue(db_session)
+    detail = await client.get(f"/jobs/{job_id}/screening-runs/{created.json()['id']}", headers=_auth(token))
+    assert detail.status_code == 200, detail.text
+    return _ScreenOutcome(created.status_code, detail.json())
+
+
 class _Counter:
     def __init__(self):
         self.call_count = 0
@@ -154,7 +183,7 @@ async def test_hr_can_run_screening_for_own_job(client: AsyncClient, db_session:
     _patch_all_ai(monkeypatch)
     await _apply(client, db_session, monkeypatch, job_id, "cand-screen@example.com", CandidateExtracted(name="Alice", email="alice@example.com", skills=["Python", "FastAPI", "PostgreSQL"], years_of_experience="5 years"))
 
-    response = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 1}, headers=_auth(hr_token))
+    response = await _screen(client, db_session, job_id, 1, hr_token)
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["status"] == "completed"
@@ -175,7 +204,7 @@ async def test_hr_cannot_screen_another_hrs_job(client: AsyncClient, db_session:
     await _create_hr(db_session, "hr-outsider-scr@example.com")
     outsider_token = await _login(client, "hr-outsider-scr@example.com")
 
-    response = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 1}, headers=_auth(outsider_token))
+    response = await _screen(client, db_session, job_id, 1, outsider_token)
     assert response.status_code == 404
 
 
@@ -187,7 +216,7 @@ async def test_candidate_cannot_run_screening(client: AsyncClient, db_session: A
     await _create_candidate(db_session, "cand-noaccess@example.com")
     cand_token = await _login(client, "cand-noaccess@example.com")
 
-    response = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 1}, headers=_auth(cand_token))
+    response = await _screen(client, db_session, job_id, 1, cand_token)
     assert response.status_code == 403
 
 
@@ -217,7 +246,7 @@ async def test_skill_matching_matched_and_missing(client: AsyncClient, db_sessio
         CandidateExtracted(name="Bob", email="bob@example.com", skills=["Python", "FastAPI", "PostgreSQL", "Kubernetes"], years_of_experience="3 years"),
     )
 
-    response = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 1}, headers=_auth(hr_token))
+    response = await _screen(client, db_session, job_id, 1, hr_token)
     assert response.status_code == 201, response.text
     skill_analysis = response.json()["results"][0]["skill_analysis"]
     assert sorted(skill_analysis["matched_required_skills"]) == ["fastapi", "postgresql", "python"]
@@ -236,7 +265,7 @@ async def test_experience_score_reflects_years_ratio(client: AsyncClient, db_ses
         CandidateExtracted(name="Cara", email="cara@example.com", skills=[], years_of_experience="1 years"),
     )
 
-    response = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 1}, headers=_auth(hr_token))
+    response = await _screen(client, db_session, job_id, 1, hr_token)
     result = response.json()["results"][0]
     assert result["experience_analysis"]["required_years"] == 3
     assert result["experience_analysis"]["candidate_years"] == 1
@@ -254,7 +283,7 @@ async def test_overall_score_is_weighted_combination(client: AsyncClient, db_ses
         CandidateExtracted(name="Dana", email="dana@example.com", skills=["Python", "FastAPI"], years_of_experience="3 years"),
     )
 
-    response = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 1}, headers=_auth(hr_token))
+    response = await _screen(client, db_session, job_id, 1, hr_token)
     result = response.json()["results"][0]
 
     assert result["semantic_score"] == pytest.approx(100.0)
@@ -280,7 +309,7 @@ async def test_ranking_order_reflects_scores(client: AsyncClient, db_session: As
         CandidateExtracted(name="Weak Candidate", email="weak@example.com", skills=[], years_of_experience="0 years"),
     )
 
-    response = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 2}, headers=_auth(hr_token))
+    response = await _screen(client, db_session, job_id, 2, hr_token)
     results = response.json()["results"]
     assert [r["candidate_name"] for r in results] == ["Strong Candidate", "Weak Candidate"]
     assert results[0]["rank"] == 1 and results[1]["rank"] == 2
@@ -295,7 +324,7 @@ async def test_top_k_cannot_exceed_applicant_count(client: AsyncClient, db_sessi
     _patch_all_ai(monkeypatch)
     await _apply(client, db_session, monkeypatch, job_id, "cand-topk@example.com", CandidateExtracted(name="Eve", email="eve@example.com"))
 
-    response = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 5}, headers=_auth(hr_token))
+    response = await _screen(client, db_session, job_id, 5, hr_token)
     assert response.status_code == 400
 
 
@@ -304,7 +333,7 @@ async def test_zero_applicants_returns_400(client: AsyncClient, db_session: Asyn
     hr_token = await _login(client, "hr-zero@example.com")
     job_id = await _create_and_publish_job(client, hr_token)
 
-    response = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 1}, headers=_auth(hr_token))
+    response = await _screen(client, db_session, job_id, 1, hr_token)
     assert response.status_code == 400
 
 
@@ -321,7 +350,7 @@ async def test_ai_failure_for_one_candidate_does_not_abort_run(client: AsyncClie
     await _apply(client, db_session, monkeypatch, job_id, "cand-ok@example.com", CandidateExtracted(name="OK Candidate", email="ok@example.com", skills=["Python"], years_of_experience="3 years"))
     await _apply(client, db_session, monkeypatch, job_id, "cand-flaky@example.com", CandidateExtracted(name="Flaky Candidate", email="flaky@example.com", skills=["Python"], years_of_experience="3 years"))
 
-    response = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 2}, headers=_auth(hr_token))
+    response = await _screen(client, db_session, job_id, 2, hr_token)
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["status"] == "completed"
@@ -349,7 +378,7 @@ async def test_ai_analysis_only_called_for_top_k(client: AsyncClient, db_session
             CandidateExtracted(name=f"Candidate {i}", email=f"cand{i}@example.com", skills=["Python"], years_of_experience="3 years"),
         )
 
-    response = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 2}, headers=_auth(hr_token))
+    response = await _screen(client, db_session, job_id, 2, hr_token)
     assert response.status_code == 201, response.text
     assert len(response.json()["results"]) == 2
     assert analysis_counter.call_count == 2
@@ -366,7 +395,7 @@ async def test_interview_questions_are_grounded_in_candidate_profile(client: Asy
         CandidateExtracted(name="Grace", email="grace@example.com", skills=["Python"], years_of_experience="3 years"),
     )
 
-    response = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 1}, headers=_auth(hr_token))
+    response = await _screen(client, db_session, job_id, 1, hr_token)
     questions = response.json()["results"][0]["interview_questions"]
     assert len(questions) == 5
     assert all("Grace" in q for q in questions)
@@ -409,8 +438,8 @@ async def test_rerun_creates_new_run_without_deleting_previous(client: AsyncClie
     _patch_all_ai(monkeypatch)
     await _apply(client, db_session, monkeypatch, job_id, "cand-rerun@example.com", CandidateExtracted(name="Rerun Candidate", email="rerun@example.com", skills=["Python"], years_of_experience="3 years"))
 
-    first = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 1}, headers=_auth(hr_token))
-    second = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 1}, headers=_auth(hr_token))
+    first = await _screen(client, db_session, job_id, 1, hr_token)
+    second = await _screen(client, db_session, job_id, 1, hr_token)
     assert first.status_code == 201 and second.status_code == 201
     assert first.json()["id"] != second.json()["id"]
 
@@ -434,7 +463,7 @@ async def test_new_applicant_only_appears_after_rerun(client: AsyncClient, db_se
     _patch_all_ai(monkeypatch)
     await _apply(client, db_session, monkeypatch, job_id, "cand-first@example.com", CandidateExtracted(name="First Candidate", email="first@example.com", skills=["Python"], years_of_experience="3 years"))
 
-    first_run = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 1}, headers=_auth(hr_token))
+    first_run = await _screen(client, db_session, job_id, 1, hr_token)
     assert first_run.json()["applicant_count"] == 1
 
     await _apply(client, db_session, monkeypatch, job_id, "cand-second@example.com", CandidateExtracted(name="Second Candidate", email="second@example.com", skills=["Python"], years_of_experience="3 years"))
@@ -442,7 +471,7 @@ async def test_new_applicant_only_appears_after_rerun(client: AsyncClient, db_se
     latest = await client.get(f"/jobs/{job_id}/screening-runs/latest", headers=_auth(hr_token))
     assert latest.json()["applicant_count"] == 1  # stale until rerun
 
-    second_run = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 2}, headers=_auth(hr_token))
+    second_run = await _screen(client, db_session, job_id, 2, hr_token)
     assert second_run.json()["applicant_count"] == 2
 
 
@@ -458,10 +487,10 @@ async def test_embeddings_not_regenerated_on_immediate_rerun(client: AsyncClient
     _patch_ai_analysis(monkeypatch)
     await _apply(client, db_session, monkeypatch, job_id, "cand-cache@example.com", CandidateExtracted(name="Cache Candidate", email="cache@example.com", skills=["Python"], years_of_experience="3 years"))
 
-    first = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 1}, headers=_auth(hr_token))
+    first = await _screen(client, db_session, job_id, 1, hr_token)
     assert first.status_code == 201, first.text
     assert embeddings_counter.call_count == 1
 
-    second = await client.post(f"/jobs/{job_id}/screening-runs", json={"top_k": 1}, headers=_auth(hr_token))
+    second = await _screen(client, db_session, job_id, 1, hr_token)
     assert second.status_code == 201, second.text
     assert embeddings_counter.call_count == 1  # cache hit -- no new embedding call

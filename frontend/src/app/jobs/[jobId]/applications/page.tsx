@@ -7,6 +7,7 @@ import RequireRole from "@/components/RequireRole";
 import LoadingSpinner from "@/components/LoadingSpinner";
 import EmptyState from "@/components/EmptyState";
 import ApplicationStatusBadge from "@/components/ApplicationStatusBadge";
+import ScreeningProgress from "@/components/ScreeningProgress";
 import ScreeningResultCard from "@/components/ScreeningResultCard";
 import {
   ApiError,
@@ -14,12 +15,15 @@ import {
   getJob,
   getJobApplications,
   getLatestScreeningRun,
+  getScreeningRun,
   runScreening,
   updateApplicationStatus,
 } from "@/services/api";
 import type { Job } from "@/types/job";
 import type { ApplicationForHR, ApplicationStatus } from "@/types/application";
-import type { ScreeningRun } from "@/types/screening";
+import { isScreeningRunActive, type ScreeningRun } from "@/types/screening";
+
+const POLL_INTERVAL_MS = 2000;
 
 const STATUS_OPTIONS: ApplicationStatus[] = ["applied", "screening", "shortlisted", "interview", "rejected"];
 
@@ -36,6 +40,7 @@ function JobApplicationsPage() {
 
   const [topK, setTopK] = useState(10);
   const [screeningRun, setScreeningRun] = useState<ScreeningRun | null>(null);
+  // True only while the "queue a run" request itself is in flight; the run is then polled.
   const [screeningLoading, setScreeningLoading] = useState(false);
   const [screeningError, setScreeningError] = useState<string | null>(null);
   const [loadingPastRun, setLoadingPastRun] = useState(true);
@@ -56,6 +61,22 @@ function JobApplicationsPage() {
       .catch(() => undefined)
       .finally(() => setLoadingPastRun(false));
   }, [jobId]);
+
+  // Poll a queued/running run (including one started before this page was opened) until it ends.
+  const activeRunId = screeningRun && isScreeningRunActive(screeningRun) ? screeningRun.id : null;
+  const activeRunProgress = screeningRun?.progress_done;
+  const activeRunStatus = screeningRun?.status;
+  useEffect(() => {
+    if (activeRunId === null) return;
+    const timer = window.setTimeout(() => {
+      getScreeningRun(jobId, activeRunId)
+        .then(setScreeningRun)
+        .catch((err) =>
+          setScreeningError(err instanceof ApiError || err instanceof Error ? err.message : "Lost track of the screening run.")
+        );
+    }, POLL_INTERVAL_MS);
+    return () => window.clearTimeout(timer);
+  }, [jobId, activeRunId, activeRunProgress, activeRunStatus]);
 
   async function handleStatusChange(applicationId: number, status: ApplicationStatus) {
     setRowError(null);
@@ -152,10 +173,10 @@ function JobApplicationsPage() {
                 <button
                   type="button"
                   onClick={handleRunScreening}
-                  disabled={screeningLoading || applicantCount === 0}
+                  disabled={screeningLoading || applicantCount === 0 || activeRunId !== null}
                   className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
                 >
-                  {screeningLoading ? "Screening..." : "Run AI Screening"}
+                  {screeningLoading ? "Starting..." : activeRunId !== null ? "Screening in progress" : "Run AI Screening"}
                 </button>
               </div>
             </div>
@@ -205,13 +226,19 @@ function JobApplicationsPage() {
         </>
       )}
 
-      {screeningLoading && <LoadingSpinner label="Running AI screening — analyzing applicants..." />}
-
-      {!screeningLoading && loadingPastRun && applications && applications.length > 0 && (
+      {loadingPastRun && applications && applications.length > 0 && (
         <LoadingSpinner label="Checking for previous screening results..." />
       )}
 
-      {!screeningLoading && screeningRun && (
+      {screeningRun && isScreeningRunActive(screeningRun) && <ScreeningProgress run={screeningRun} />}
+
+      {screeningRun?.status === "failed" && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">
+          The last screening run failed: {screeningRun.error_message ?? "unknown error"}. You can run it again.
+        </div>
+      )}
+
+      {screeningRun?.status === "completed" && (
         <div>
           <div className="mb-4 flex items-baseline justify-between">
             <h2 className="text-lg font-semibold text-gray-900">
