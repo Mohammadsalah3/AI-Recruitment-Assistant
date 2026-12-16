@@ -19,6 +19,8 @@ services:
   backend:
     build:
       context: ./backend
+      args:
+        INSTALL_DEV: "true"
     restart: unless-stopped
     environment:
       PROJECT_NAME: "AI Recruitment Assistant"

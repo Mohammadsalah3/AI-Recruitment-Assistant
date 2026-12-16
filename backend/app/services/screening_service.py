@@ -1,6 +1,6 @@
 import hashlib
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -86,7 +86,7 @@ async def _ensure_embeddings(db: AsyncSession, job: Job, candidates: list[Candid
         offset = 1
 
     by_id = {c.id: c for c in candidates}
-    for cid, vector in zip(need_candidate_ids, vectors[offset:]):
+    for cid, vector in zip(need_candidate_ids, vectors[offset:], strict=True):
         candidate = by_id[cid]
         candidate.profile_embedding = vector
         candidate.profile_embedding_source_hash = candidate_hashes[cid]
@@ -223,7 +223,7 @@ async def run_screening(db: AsyncSession, job_id: int, hr_id: int, top_k: int) -
         )
 
     run.status = ScreeningRunStatus.COMPLETED
-    run.completed_at = datetime.now(timezone.utc)
+    run.completed_at = datetime.now(UTC)
     await db.commit()
 
     return await get_run(db, job_id, hr_id, run.id)

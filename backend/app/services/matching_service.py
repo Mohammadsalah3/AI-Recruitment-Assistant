@@ -2,7 +2,7 @@ import logging
 import math
 import re
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -154,7 +154,7 @@ def _parse_years(text: str | None, current_year: int | None = None) -> float | N
     if not text:
         return None
     t = text.lower()
-    year_now = current_year or datetime.now(timezone.utc).year
+    year_now = current_year or datetime.now(UTC).year
 
     if match := _DATE_RANGE_PATTERN.search(t):
         start = int(match.group(1))
@@ -200,7 +200,7 @@ def _experience_score(required_text: str | None, candidate_text: str | None) -> 
 
 
 def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
-    dot = sum(a * b for a, b in zip(vec_a, vec_b))
+    dot = sum(a * b for a, b in zip(vec_a, vec_b, strict=False))
     norm_a = math.sqrt(sum(a * a for a in vec_a))
     norm_b = math.sqrt(sum(b * b for b in vec_b))
     if norm_a == 0 or norm_b == 0:
@@ -287,7 +287,7 @@ async def match_candidates_to_job(
     minimum_experience = req.get("minimum_experience", "")
 
     scored: list[tuple[Candidate, float, dict]] = []
-    for candidate, semantic_score in zip(candidates, semantic_scores):
+    for candidate, semantic_score in zip(candidates, semantic_scores, strict=True):
         data = candidate.extracted_data or {}
         semantic_clamped = max(0.0, min(1.0, semantic_score))
 

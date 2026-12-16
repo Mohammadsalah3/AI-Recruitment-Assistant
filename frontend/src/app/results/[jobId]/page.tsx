@@ -17,31 +17,38 @@ function ResultsPage() {
   const jobId = Number(params.jobId);
   const topK = searchParams.get("top_k");
 
-  const [data, setData] = useState<JobResultsResponse | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  // Each response is tagged with the request it answers, so a change of job/top_k shows the
+  // loading state again without resetting state synchronously inside the effect.
+  const requestKey = `${jobId}:${topK ?? ""}`;
+  const [loaded, setLoaded] = useState<{ key: string; data: JobResultsResponse | null; error: string | null } | null>(
+    null
+  );
   const [selectedCandidate, setSelectedCandidate] = useState<CandidateResult | null>(null);
 
   useEffect(() => {
     let isMounted = true;
-    setIsLoading(true);
-    setError(null);
-
     getJobResults(jobId, topK ? Number(topK) : undefined)
       .then((response) => {
-        if (isMounted) setData(response);
+        if (isMounted) setLoaded({ key: requestKey, data: response, error: null });
       })
       .catch((err) => {
-        if (isMounted) setError(err instanceof ApiError ? err.message : "Failed to load results.");
-      })
-      .finally(() => {
-        if (isMounted) setIsLoading(false);
+        if (isMounted) {
+          setLoaded({
+            key: requestKey,
+            data: null,
+            error: err instanceof ApiError ? err.message : "Failed to load results.",
+          });
+        }
       });
 
     return () => {
       isMounted = false;
     };
-  }, [jobId, topK]);
+  }, [jobId, topK, requestKey]);
+
+  const isLoading = loaded?.key !== requestKey;
+  const data = isLoading ? null : loaded.data;
+  const error = isLoading ? null : loaded.error;
 
   function goToChat(candidateId?: number) {
     const query = candidateId ? `?candidateId=${candidateId}` : "";
