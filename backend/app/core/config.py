@@ -20,6 +20,10 @@ class Settings(BaseSettings):
 
     BACKEND_CORS_ORIGINS: list[str] = ["http://localhost:3000"]
 
+    # "fake" swaps in a deterministic, offline AI stand-in for end-to-end tests
+    # (app/services/fake_llm_service.py). Refused outside development/test.
+    LLM_PROVIDER: Literal["anthropic", "fake"] = "anthropic"
+
     ANTHROPIC_API_KEY: str = ""
     ANTHROPIC_MODEL: str = "claude-sonnet-5"
 
@@ -68,6 +72,8 @@ class Settings(BaseSettings):
                 f"when ENVIRONMENT={self.ENVIRONMENT!r}. Generate one with: "
                 "python -c \"import secrets; print(secrets.token_urlsafe(48))\""
             )
+        if self.LLM_PROVIDER == "fake" and not self.is_local:
+            raise ValueError("LLM_PROVIDER=fake is only for development and tests.")
         if self.COOKIE_SAMESITE == "none" and not self.cookie_secure:
             raise ValueError("COOKIE_SAMESITE=none requires secure cookies (COOKIE_SECURE=true).")
         return self

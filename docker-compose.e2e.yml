@@ -1,0 +1,14 @@
+# Overlay for end-to-end tests: a deterministic, offline AI stand-in and no rate limits (the test
+# suite logs in faster than any person). Use only for testing:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.e2e.yml up -d
+#
+# Run plain `docker compose up -d` afterwards to switch back to the real AI providers.
+services:
+  backend:
+    environment:
+      LLM_PROVIDER: fake
+      RATE_LIMIT_ENABLED: "false"
+  worker:
+    environment:
+      LLM_PROVIDER: fake
