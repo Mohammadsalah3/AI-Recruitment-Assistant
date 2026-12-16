@@ -1,13 +1,13 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
+  clearLegacyStoredToken,
   getCurrentUser,
-  getStoredToken,
   loginUser,
+  logoutUser,
   registerUser,
-  setStoredToken,
   setUnauthorizedHandler,
 } from "@/services/api";
 import type { LoginRequest, RegisterRequest, User } from "@/types/auth";
@@ -15,59 +15,65 @@ import type { LoginRequest, RegisterRequest, User } from "@/types/auth";
 interface AuthContextValue {
   user: User | null;
   isLoading: boolean;
-  /** True when the last session ended because it expired, so the login page can say so. */
+  /** True when a signed-in session ended on its own, so the login page can say so. */
   sessionExpired: boolean;
   login: (payload: LoginRequest) => Promise<User>;
   register: (payload: RegisterRequest) => Promise<User>;
-  logout: () => void;
+  logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
+/**
+ * The session itself lives in httpOnly cookies the API sets; this context only mirrors who is signed
+ * in. The API client renews the short-lived access cookie silently and calls the unauthorized
+ * handler only when the session can't be renewed.
+ */
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [sessionExpired, setSessionExpired] = useState(false);
+  const userRef = useRef<User | null>(null);
+
+  const applyUser = useCallback((next: User | null) => {
+    userRef.current = next;
+    setUser(next);
+  }, []);
 
   const endSession = useCallback(
     (expired: boolean) => {
-      setStoredToken(null);
-      setUser(null);
+      applyUser(null);
       setSessionExpired(expired);
       // Never show one user's cached data to the next.
       queryClient.clear();
     },
-    [queryClient]
+    [applyUser, queryClient]
   );
 
   useEffect(() => {
-    setUnauthorizedHandler(() => endSession(true));
+    // Only a session that existed can expire; a visitor who never signed in is just signed out.
+    setUnauthorizedHandler(() => endSession(userRef.current !== null));
     return () => setUnauthorizedHandler(null);
   }, [endSession]);
 
   useEffect(() => {
-    const restoreSession = getStoredToken()
-      ? getCurrentUser()
-          .then(setUser)
-          .catch(() => {
-            setStoredToken(null);
-            setUser(null);
-          })
-      : Promise.resolve();
-    restoreSession.finally(() => setIsLoading(false));
-  }, []);
+    clearLegacyStoredToken();
+    getCurrentUser()
+      .then(applyUser)
+      .catch(() => applyUser(null))
+      .finally(() => setIsLoading(false));
+  }, [applyUser]);
 
   const login = useCallback(
     async (payload: LoginRequest) => {
       const response = await loginUser(payload);
       queryClient.clear();
-      setStoredToken(response.access_token);
-      setUser(response.user);
+      applyUser(response.user);
       setSessionExpired(false);
       return response.user;
     },
-    [queryClient]
+    [applyUser, queryClient]
   );
 
   const register = useCallback(
@@ -78,7 +84,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [login]
   );
 
-  const logout = useCallback(() => endSession(false), [endSession]);
+  const logout = useCallback(async () => {
+    try {
+      await logoutUser();
+    } catch {
+      // Even if the server is unreachable, drop the local session; the cookies expire on their own.
+    }
+    endSession(false);
+  }, [endSession]);
 
   return (
     <AuthContext.Provider value={{ user, isLoading, sessionExpired, login, register, logout }}>

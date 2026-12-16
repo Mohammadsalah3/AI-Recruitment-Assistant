@@ -1,3 +1,5 @@
+import hashlib
+import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -17,10 +19,28 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     return _pwd_context.verify(plain_password, hashed_password)
 
 
+_ACCESS_TOKEN_TYPE = "access"
+
+
 def create_access_token(subject: str, extra_claims: dict[str, Any] | None = None) -> str:
-    expire = datetime.now(UTC) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    payload: dict[str, Any] = {"sub": subject, "exp": expire, **(extra_claims or {})}
+    now = datetime.now(UTC)
+    payload: dict[str, Any] = {
+        **(extra_claims or {}),
+        "sub": subject,
+        "typ": _ACCESS_TOKEN_TYPE,
+        "iat": now,
+        "exp": now + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
+    }
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+
+
+def new_refresh_token() -> str:
+    """An opaque, unguessable refresh token. Only its hash is stored."""
+    return secrets.token_urlsafe(48)
+
+
+def hash_refresh_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 class InvalidTokenError(Exception):
@@ -29,6 +49,11 @@ class InvalidTokenError(Exception):
 
 def decode_access_token(token: str) -> dict[str, Any]:
     try:
-        return jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
+        payload = jwt.decode(
+            token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM], options={"require": ["exp", "sub"]}
+        )
     except jwt.PyJWTError as exc:
         raise InvalidTokenError(str(exc)) from exc
+    if payload.get("typ") != _ACCESS_TOKEN_TYPE:
+        raise InvalidTokenError("Not an access token.")
+    return payload
