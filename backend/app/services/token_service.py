@@ -84,6 +84,10 @@ async def rotate(db: AsyncSession, raw_token: str) -> SessionTokens:
         within_grace = token.replaced_by_id is not None and now - token.revoked_at <= timedelta(
             seconds=settings.REFRESH_REUSE_GRACE_SECONDS
         )
+        # The grace only covers a race with a still-live session: if the replacement has itself been
+        # revoked (logout or reuse detection) or expired, the session is over.
+        replacement = await db.get(RefreshToken, token.replaced_by_id) if within_grace else None
+        within_grace = replacement is not None and replacement.revoked_at is None and replacement.expires_at > now
         if within_grace:
             # Another tab refreshed a moment ago; hand out an access token, keep the newer refresh cookie.
             user = await db.get(User, token.user_id)

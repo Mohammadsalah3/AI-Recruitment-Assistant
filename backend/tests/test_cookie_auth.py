@@ -118,6 +118,16 @@ async def test_concurrent_refresh_within_grace_is_not_treated_as_theft(
     assert (await client.post("/auth/refresh", headers=_with_refresh(newer))).status_code == 200
 
 
+async def test_grace_window_does_not_survive_logout(client: AsyncClient, db_session: AsyncSession) -> None:
+    login = await _login(client, db_session, "cookie-grace-logout@example.com")
+    original = _cookie_value(login, REFRESH_COOKIE)
+    newer = _cookie_value(await client.post("/auth/refresh", headers=_with_refresh(original)), REFRESH_COOKIE)
+
+    # The user logs out right after the rotation; the replaced token is still inside the grace window.
+    assert (await client.post("/auth/logout", headers=_with_refresh(newer))).status_code == 204
+    assert (await client.post("/auth/refresh", headers=_with_refresh(original))).status_code == 401
+
+
 async def test_reused_refresh_token_revokes_the_whole_session(client: AsyncClient, db_session: AsyncSession) -> None:
     login = await _login(client, db_session, "cookie-reuse@example.com")
     stolen = _cookie_value(login, REFRESH_COOKIE)
